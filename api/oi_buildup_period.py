@@ -122,7 +122,10 @@ def _get_net_delta_map(supabase):
     return net_delta_map
 
 
-def get_oi_buildup_period(supabase, period: str = "weekly") -> dict:
+def get_oi_buildup_period(supabase, period: str = "weekly", only_symbol: str = None) -> dict:
+    # Nov 30 2026: only_symbol = look up ONE stock (the page's search box). That stock is returned even when its
+    # move is under the +/-2% cut-off or Neutral, and outside the top 30, so a member can check any stock.
+    only_symbol = (only_symbol or "").strip().upper() or None
     days = PERIOD_DAYS.get(period, 5)
     today = datetime.now().date()
 
@@ -212,6 +215,8 @@ def get_oi_buildup_period(supabase, period: str = "weekly") -> dict:
 
     results = []
     for sym, rows in by_symbol.items():
+        if only_symbol and sym != only_symbol:
+            continue
         rows_sorted = sorted(rows, key=lambda r: r["trade_date"])
         if series_start:
             same_series_rows = [r for r in rows_sorted if r["trade_date"] >= series_start]
@@ -329,11 +334,11 @@ def get_oi_buildup_period(supabase, period: str = "weekly") -> dict:
                 price_factor *= (1 + float(r.get("price_chg_pct") or 0) / 100)
             cumulative_price_pct = round((price_factor - 1) * 100, 2)
 
-        if abs(cumulative_oi_pct) < 2.0:
+        if abs(cumulative_oi_pct) < 2.0 and not only_symbol:
             continue
 
         sig_type, sig_label = classify(cumulative_oi_pct, cumulative_price_pct)
-        if sig_type == "NEUTRAL":
+        if sig_type == "NEUTRAL" and not only_symbol:
             continue
 
         actual_days = len(window)
@@ -381,7 +386,8 @@ def get_oi_buildup_period(supabase, period: str = "weekly") -> dict:
         "total": len(results),
         "rollover_week": rollover,
         "series_bridge": any_bridge,
-        "results": results[:30],
+        "results": results if only_symbol else results[:30],
+        "searched_symbol": only_symbol,
         "long_bias": sum(1 for r in results if r["signal_type"] == "LONG_BUILDUP"),
         "short_bias": sum(1 for r in results if r["signal_type"] == "SHORT_BUILDUP"),
     }

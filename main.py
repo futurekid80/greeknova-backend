@@ -5269,11 +5269,14 @@ async def push_unsubscribe(request: Request):
     return remove_subscription(supabase, endpoint)
 
 @app.get("/oi-buildup-period")
-def oi_buildup_period(period: str = "weekly"):
+def oi_buildup_period(period: str = "weekly", symbol: str = None):
     from api.oi_buildup_period import get_oi_buildup_period
     if period not in ("weekly", "monthly"):
         return {"error": "period must be 'weekly' or 'monthly'"}
-    return get_oi_buildup_period(get_supabase(), period)
+    sym = (symbol or "").strip().upper()
+    if sym and not re.fullmatch(r"[A-Z0-9&\-]{1,20}", sym):
+        return {"error": "invalid symbol", "results": []}
+    return get_oi_buildup_period(get_supabase(), period, only_symbol=sym or None)
 
 @app.get("/fetch-delivery")
 def fetch_delivery():

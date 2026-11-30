@@ -224,6 +224,12 @@ def run_option_stealth_scan(supabase, date: str = None, zone: str = DEFAULT_ZONE
         except Exception as e:
             print(f"[OptionStealth] v2 forwards failed: {e}")
 
+    try:
+        from utils.new_listing import young_symbols
+        _young = young_symbols(supabase)  # Nov 30 2026: newly listed F&O stocks are still ramping up, so left out
+    except Exception:
+        _young = frozenset()
+
     hits = []
     for row in new_data:
         opt_type = row.get("option_type")
@@ -231,7 +237,7 @@ def run_option_stealth_scan(supabase, date: str = None, zone: str = DEFAULT_ZONE
             continue
         symbol = row["symbol"]
         strike = row.get("strike")
-        if strike is None or symbol not in index_map:
+        if strike is None or symbol not in index_map or symbol in _young:
             continue
         if refresh_keys is not None and row.get("tradingsymbol") not in refresh_keys:
             continue
@@ -602,8 +608,15 @@ def get_saved_events(supabase, date: str = None, window: str = DEFAULT_WINDOW, z
     if ref and q_date == now.strftime("%Y-%m-%d") and (now - ref) < timedelta(minutes=FRESH_WINDOW_MIN * 2):
         ref = max(ref, now - timedelta(minutes=1))  # live: measure against the current tick
 
+    try:
+        from utils.new_listing import young_symbols
+        _young = young_symbols(supabase)
+    except Exception:
+        _young = frozenset()
     events = []
     for r in rows:
+        if r.get("symbol") in _young:
+            continue
         sa = r.get("strikes_away")
         if sa is not None and not in_zone(sa, zone):
             continue

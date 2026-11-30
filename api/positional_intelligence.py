@@ -169,6 +169,13 @@ def _get_positional_intelligence_uncached(min_consec: int = 0):
         print(f"[PI] History fetch failed: {e}")
         sym_history = defaultdict(list)
 
+    # Nov 30 2026: newly listed F&O stocks (still ramping up their first days of futures OI) are left out of Stealth
+    try:
+        from utils.new_listing import young_symbols
+        _young = young_symbols(supabase)
+    except Exception:
+        _young = frozenset()
+
     # ── 3. Get CMP ────────────────────────────────────────────────────────
     try:
         cmp_res = supabase.from_("cmp_prices")\
@@ -621,7 +628,7 @@ def _get_positional_intelligence_uncached(min_consec: int = 0):
                                 _gate_oi = _t2
                 except Exception:
                     pass
-            if _gate_oi > 0 and abs(today_price) <= 1.5 and not _no_base:
+            if _gate_oi > 0 and abs(today_price) <= 1.5 and not _no_base and sym not in _young:
                 if True:
                     if _gate_oi >= 2.0 and abs(today_price) <= 0.5:
                         tier, tier_label = "ELITE", "Elite"
