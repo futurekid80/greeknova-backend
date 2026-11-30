@@ -119,16 +119,40 @@ def _iv_tag(history):
     return today, round(pct, 1), tag
 
 
+_SYM_CACHE: dict = {}        # (kind, date, symbol) -> (time, value or None)
+_SYM_TTL = 1800
+
+
+def _cached_by_symbol(kind, fn, supabase, symbols, scan_date):
+    """Same result as fn(supabase, symbols, scan_date), but only symbols not seen in the last 30 minutes are read."""
+    now = time.time()
+    out, missing = {}, []
+    for s in symbols:
+        hit = _SYM_CACHE.get((kind, scan_date, s))
+        if hit and now - hit[0] < _SYM_TTL:
+            if hit[1] is not None:
+                out[s] = hit[1]
+        else:
+            missing.append(s)
+    if missing:
+        fresh = fn(supabase, set(missing), scan_date)
+        for s in missing:
+            _SYM_CACHE[(kind, scan_date, s)] = (now, fresh.get(s))
+            if s in fresh:
+                out[s] = fresh[s]
+    return out
+
+
 def enrich_events(supabase, events, scan_date):
     """events: saved Strike Stealth rows. Returns {event_key: {...extra fields...}}."""
     symbols = {e["symbol"] for e in events if e.get("symbol")}
     try:
-        iv_hist = _iv_history(supabase, symbols, scan_date)
+        iv_hist = _cached_by_symbol("iv", _iv_history, supabase, symbols, scan_date)
     except Exception as ex:
         print(f"[StealthGreeks] iv history failed: {ex}")
         iv_hist = {}
     try:
-        turnover = _avg_turnover(supabase, symbols, scan_date)
+        turnover = _cached_by_symbol("turn", _avg_turnover, supabase, symbols, scan_date)
     except Exception as ex:
         print(f"[StealthGreeks] turnover failed: {ex}")
         turnover = {}
@@ -205,3 +229,33 @@ def greeks_for_day(supabase, date=None, window="eod", min_money=500000):
     res = {"date": day, "window": window, "count": len(evs), "rows": enrich_events(supabase, evs, day)}
     _CACHE[ck] = (time.time(), res)
     return res
+
+
+def live_key(h):
+    """Live hits have no saved event_key, so the page and this module agree on one built from the contract itself."""
+    try:
+        k = float(h.get("strike"))
+    except Exception:
+        k = 0.0
+    return f"{h.get('symbol')}|{str(h.get('expiry'))[:10]}|{k:.2f}|{h.get('option_type')}"
+
+
+def greeks_for_live(supabase, hits, min_money=500000, max_hits=400):
+    """(Nov 30 2026) PREVIEW: same three reads for the hits currently on the Live view. Returns {live_key: {...}}."""
+    today = datetime.now(timezone(timedelta(hours=5, minutes=30))).strftime("%Y-%m-%d")
+    evs = []
+    for h in (hits or [])[:max_hits]:
+        if not isinstance(h, dict):
+            continue
+        try:
+            e = {
+                "event_key": live_key(h), "symbol": str(h.get("symbol") or ""), "expiry": str(h.get("expiry") or "")[:10],
+                "option_type": h.get("option_type"), "strike": float(h.get("strike") or 0), "cmp": float(h.get("cmp") or 0),
+                "new_premium": float(h.get("new_premium") or 0), "new_oi": float(h.get("new_oi") or 0),
+                "old_oi": float(h.get("old_oi") or 0), "tradingsymbol": h.get("tradingsymbol"),
+            }
+        except Exception:
+            continue
+        if (e["new_oi"] - e["old_oi"]) * e["new_premium"] >= min_money and e["expiry"]:
+            evs.append(e)
+    return {"date": today, "count": len(evs), "rows": enrich_events(supabase, evs, today)}

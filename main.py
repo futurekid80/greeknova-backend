@@ -4186,6 +4186,17 @@ def option_stealth_buildup_greeks(date: str = None, window: str = "eod"):
         print(f"[StealthGreeks] failed: {e}")
         return {"date": date, "window": window, "rows": {}, "error": "unavailable"}
 
+@app.post("/option-stealth-buildup/greeks-live")
+def option_stealth_buildup_greeks_live(payload: dict = Body(...)):
+    """(Nov 30 2026) PREVIEW: Greeks-based extras for the hits on the Live view (they have no saved event_key, so rows
+    are keyed by symbol|expiry|strike|type). Read-only; nothing is stored. The frontend merges them behind ?v=greeks."""
+    from services.stealth_greeks import greeks_for_live
+    try:
+        return greeks_for_live(get_supabase(), payload.get("hits") or [])
+    except Exception as e:
+        print(f"[StealthGreeks] live failed: {e}")
+        return {"rows": {}, "error": "unavailable"}
+
 @app.post("/option-stealth-buildup/run-now")
 def option_stealth_buildup_run_now():
     """Manual trigger of the same persist tick the cron runs (background
