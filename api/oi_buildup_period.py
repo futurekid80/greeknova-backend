@@ -388,6 +388,8 @@ def get_oi_buildup_period(supabase, period: str = "weekly", only_symbol: str = N
         "series_bridge": any_bridge,
         "results": results if only_symbol else results[:30],
         "searched_symbol": only_symbol,
+        # Nov 30 2026: when nothing matches the exact symbol, offer close matches ("APOLLO" -> APOLLOHOSP, APOLLOTYRE)
+        "suggestions": ([] if (not only_symbol or results) else sorted(x for x in by_symbol if only_symbol in x)[:8]),
         "long_bias": sum(1 for r in results if r["signal_type"] == "LONG_BUILDUP"),
         "short_bias": sum(1 for r in results if r["signal_type"] == "SHORT_BUILDUP"),
     }
