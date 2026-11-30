@@ -339,6 +339,28 @@ def get_oi_buildup_period(supabase, period: str = "weekly", only_symbol: str = N
                 except (TypeError, ValueError, KeyError):
                     pass
             cumulative_oi_pct = round((end_tot / base_tot - 1) * 100, 2)
+            # Nov 30 2026: when the window crosses an expiry, near+next is a DIFFERENT pair of contracts before and
+            # after it (the third month, ~25-40% of total OI, enters "next" only after expiry), so end/base over-states
+            # the change (RELIANCE showed +38% for a real ~+16%). Chain each day's own total change instead, using
+            # that day's implied previous total (same contracts on both sides), starting from the baseline day.
+            try:
+                _chain, _prev_tot = 1.0, base_tot
+                _ok = True
+                for _r in calc_rows:
+                    _t, _ip = _tot(_r), _implied_prev(_r)
+                    if not _t:
+                        _ok = False
+                        break
+                    _den = _ip if _ip else _prev_tot
+                    if not _den:
+                        _ok = False
+                        break
+                    _chain *= _t / _den
+                    _prev_tot = _t
+                if _ok:
+                    cumulative_oi_pct = round((_chain - 1) * 100, 2)
+            except (TypeError, ValueError, ZeroDivisionError):
+                pass
             price_factor = 1.0
             for r in calc_rows:
                 price_factor *= (1 + float(r.get("price_chg_pct") or 0) / 100)
