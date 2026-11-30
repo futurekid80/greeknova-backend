@@ -192,6 +192,14 @@ def get_oi_buildup_period(supabase, period: str = "weekly", only_symbol: str = N
     for r in (rows_res.data or []):
         by_symbol.setdefault(r["symbol"], []).append(r)
 
+    # Nov 30 2026: a stock with a split / bonus / demerger day inside the window cannot be compared across it
+    # (contracts and price are rescaled), so it is left out of this view rather than shown with a fake move.
+    try:
+        from utils.corp_action import flagged_symbols_since
+        ca_syms = flagged_symbols_since(supabase, lookback_start)
+    except Exception:
+        ca_syms = frozenset()
+
     prev_by_symbol: dict = {}
     if period == "monthly" and series_start:
         try:
@@ -216,6 +224,8 @@ def get_oi_buildup_period(supabase, period: str = "weekly", only_symbol: str = N
     results = []
     for sym, rows in by_symbol.items():
         if only_symbol and sym != only_symbol:
+            continue
+        if sym.upper() in ca_syms:
             continue
         rows_sorted = sorted(rows, key=lambda r: r["trade_date"])
         if series_start:
@@ -388,6 +398,7 @@ def get_oi_buildup_period(supabase, period: str = "weekly", only_symbol: str = N
         "series_bridge": any_bridge,
         "results": results if only_symbol else results[:30],
         "searched_symbol": only_symbol,
+        "corp_action_skipped": bool(only_symbol and only_symbol in ca_syms),
         # Nov 30 2026: when nothing matches the exact symbol, offer close matches ("APOLLO" -> APOLLOHOSP, APOLLOTYRE)
         "suggestions": ([] if (not only_symbol or results) else sorted(x for x in by_symbol if only_symbol in x)[:8]),
         "long_bias": sum(1 for r in results if r["signal_type"] == "LONG_BUILDUP"),

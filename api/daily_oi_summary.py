@@ -484,6 +484,19 @@ def compute_daily_summary(supabase, trade_date: str = None) -> dict:
             else:
                 row["fut_signal"] = "NEUTRAL"
 
+        # Nov 30 2026: corporate-action days (see utils/corp_action.py). A day listed there keeps a NEUTRAL signal, and
+        # any new day that looks like one is only LOGGED so a person can check it and add it to the list.
+        try:
+            from utils.corp_action import flagged_days, looks_like_corp_action
+            _ca = flagged_days(supabase)
+            for _r in rows:
+                if (str(_r.get("symbol")).upper(), trade_date) in _ca:
+                    _r["fut_signal"] = "NEUTRAL"
+                elif looks_like_corp_action(_r.get("price_chg_pct"), _r.get("fut_oi_chg_pct")):
+                    print(f"[CorpAction] CANDIDATE {_r.get('symbol')} {trade_date}: price {_r.get('price_chg_pct')}% OI {_r.get('fut_oi_chg_pct')}% -- check, then add to corporate_action_days")
+        except Exception as _e:
+            print(f"[CorpAction] check skipped: {_e}")
+
         supabase.from_("daily_oi_summary") \
             .upsert(rows, on_conflict="trade_date,symbol").execute()
 

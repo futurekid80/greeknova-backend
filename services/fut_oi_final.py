@@ -101,7 +101,14 @@ def run_fut_oi_final(supabase, start="2026-10-14", end=None, dry_run=True):
                 print(f"[fut_oi_final] {d}: expiry-day totals unavailable ({_e}); using NSE change field")
         n = ch = g1 = g3 = g10 = flips = s_in = s_out = 0
         examples, updates, comb_gaps = [], [], []
+        try:
+            from utils.corp_action import flagged_days
+            _ca = flagged_days(supabase)
+        except Exception:
+            _ca = frozenset()
         for r in rows:
+            if (r["symbol"].upper(), d.isoformat()) in _ca:
+                continue  # Nov 30 2026: corporate-action day, left as corrected
             futs = fo.get(r["symbol"].upper()) or []
             if not futs:
                 continue
