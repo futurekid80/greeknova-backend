@@ -321,6 +321,19 @@ def _send_one(supabase, subscription: dict, payload: dict) -> bool:
         return True
 
 
+_PUSH_POOL = None
+_PUSH_WORKERS = 8
+
+
+def _get_push_pool():
+    """Shared worker pool for sending one alert to many devices at once."""
+    global _PUSH_POOL
+    if _PUSH_POOL is None:
+        from concurrent.futures import ThreadPoolExecutor
+        _PUSH_POOL = ThreadPoolExecutor(max_workers=_PUSH_WORKERS, thread_name_prefix="push")
+    return _PUSH_POOL
+
+
 def broadcast_alert(supabase, alert: dict):
     """
     Send an alert to every subscribed device whose threshold the alert clears.
@@ -400,6 +413,7 @@ def broadcast_alert(supabase, alert: dict):
     vol_pct = abs(float(vol_pct)) if vol_pct is not None else None
     dead_endpoints = []
     sent = 0
+    send_jobs = []
 
     for sub in subs:
         oi_threshold = float(sub.get("spike_threshold") or 10)
@@ -458,11 +472,25 @@ def broadcast_alert(supabase, alert: dict):
             "alert": alert,
         }
 
-        ok = _send_one(supabase, sub, payload)
-        if ok:
-            sent += 1
+        send_jobs.append((sub, payload))
+
+    # (Nov 30 2026) Devices are now sent to in parallel. Before this, each
+    # alert went to its ~11-16 devices one after another (~0.2s each, ~3s per
+    # alert), and the alert check runs inside the 5-minute capture job -- so a
+    # busy market open (100+ alerts per cycle) took 3-5 minutes just to send,
+    # and every alert reached members minutes late. Each send is independent
+    # (own subscription, own failure counter), so threads are safe here.
+    if send_jobs:
+        if len(send_jobs) == 1:
+            results = [_send_one(supabase, send_jobs[0][0], send_jobs[0][1])]
         else:
-            dead_endpoints.append(sub["endpoint"])
+            results = list(_get_push_pool().map(
+                lambda sp: _send_one(supabase, sp[0], sp[1]), send_jobs))
+        for (sub, _payload), ok in zip(send_jobs, results):
+            if ok:
+                sent += 1
+            else:
+                dead_endpoints.append(sub["endpoint"])
 
     if dead_endpoints:
         try:
