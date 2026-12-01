@@ -61,6 +61,25 @@ def get_eod_report(supabase, date: str = None):
             out.append(r)
         return out
 
+    # Dec 1 2026: leave out stocks newly added to F&O (first 30 days: ACUTAAS, APARINDS... start from a near-zero
+    # contract, so their OI % is growth from nothing) and corporate-action days (TECHM 30 Nov), the same rules as the
+    # Positional and Weekly/Monthly pages, so the Morning Report never lists them.
+    try:
+        from utils.new_listing import young_symbols
+        _young = young_symbols(supabase)
+    except Exception:
+        _young = frozenset()
+    try:
+        from utils.corp_action import flagged_days
+        _ca = flagged_days(supabase)
+    except Exception:
+        _ca = frozenset()
+
+    def _clean(rows):
+        return [r for r in rows
+                if (r.get("symbol") or "").upper() not in _young
+                and ((r.get("symbol") or "").upper(), str(date)[:10]) not in _ca]
+
     # ── 1. FUT OI Movers ─────────────────────────────────────────────────────
     try:
         movers_res = supabase.from_("daily_oi_summary")\
@@ -70,7 +89,7 @@ def get_eod_report(supabase, date: str = None):
             .neq("fut_signal", "NEUTRAL")\
             .limit(500)\
             .execute()
-        all_movers = _apply_totals(movers_res.data or [])
+        all_movers = _clean(_apply_totals(movers_res.data or []))
     except Exception as e:
         print(f"[EOD] Movers fetch failed: {e}")
         all_movers = []
@@ -125,7 +144,7 @@ def get_eod_report(supabase, date: str = None):
         if not exp_totals:
             _sq = _sq.gte("fut_oi_chg_pct", 1.5)
         stealth_res = _sq.limit(1000).execute()
-        stealth_raw = _apply_totals(stealth_res.data or [])
+        stealth_raw = _clean(_apply_totals(stealth_res.data or []))
         if exp_totals:
             stealth_raw = [r for r in stealth_raw if float(r.get("fut_oi_chg_pct") or 0) >= 1.5]
     except:
@@ -188,11 +207,11 @@ def get_eod_report(supabase, date: str = None):
             .eq("trade_date", date)\
             .in_("fut_signal", ["LONG_BUILDUP", "SHORT_BUILDUP"])
         if exp_totals:
-            top_signals = _apply_totals(_tq.limit(500).execute().data or [])
+            top_signals = _clean(_apply_totals(_tq.limit(500).execute().data or []))
             top_signals = sorted([r for r in top_signals if float(r.get("fut_oi_chg_pct") or 0) >= 2.0],
                                  key=lambda x: -float(x.get("fut_oi_chg_pct") or 0))[:10]
         else:
-            top_signals = _tq.gte("fut_oi_chg_pct", 2.0).order("fut_oi_chg_pct", desc=True).limit(10).execute().data or []
+            top_signals = _clean(_tq.gte("fut_oi_chg_pct", 2.0).order("fut_oi_chg_pct", desc=True).limit(40).execute().data or [])[:10]
     except:
         top_signals = []
 
