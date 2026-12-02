@@ -1073,6 +1073,14 @@ async def lifespan(app: FastAPI):
         "cron", hour=19, minute=30, timezone="Asia/Kolkata", id="participant_flow_fetch",
         misfire_grace_time=600
     )
+    # Dec 2 2026: FII/DII cash-market figures (NSE provisional) for the Participant Flow page.
+    # Idempotent and filed under NSE's own date, so repeat runs / early runs are harmless.
+    for _h, _m in [(19, 45), (21, 0), (22, 30)]:
+        scheduler.add_job(
+            lambda: __import__('api.fii_dii_cash', fromlist=['fetch_and_store_fii_dii_cash']).fetch_and_store_fii_dii_cash(),
+            "cron", day_of_week="mon-fri", hour=_h, minute=_m, timezone="Asia/Kolkata",
+            id=f"fii_dii_cash_fetch_{_h}{_m:02d}", misfire_grace_time=1800
+        )
     # Nov 9 2026: end-of-day put/call OI per index+expiry (incl. monthly
     # expiries the 5-min capture skips) -> pcr_daily. Not shown in the UI yet.
     scheduler.add_job(
@@ -4275,6 +4283,11 @@ def participant_flow_endpoint(days: int = 20):
 def participant_flow_fetch(trade_date: str = None):
     from api.participant_flow import fetch_and_store_participant_flow
     return fetch_and_store_participant_flow(trade_date)
+
+@app.get("/participant-flow/cash")
+def participant_flow_cash(days: int = 20):
+    from api.fii_dii_cash import get_fii_dii_cash
+    return get_fii_dii_cash(days)
 
 @app.get("/participant-flow/backfill")
 def participant_flow_backfill(days: int = 20):
