@@ -434,7 +434,37 @@ def get_oi_buildup_period(supabase, period: str = "weekly", only_symbol: str = N
 
         vol_ratio = round(avg_vol / prev_avg_vol, 2) if prev_avg_vol and prev_avg_vol > 0 else None
 
+        # Dec 4 2026: short-term visibility. A monthly label is the NET of the whole window, so a stock can read
+        # Long Buildup while its last few sessions went the other way (LODHA: +2% over the window, but price down
+        # and OI up for the last 4 sessions). Report the last up-to-5 sessions separately. Only same-series rows
+        # whose closes agree with each day's own % change are used, so one bad stored day never feeds the number.
+        recent = None
+        if period == "monthly" and not (rollover or bridged):
+            try:
+                tail = same_series_rows[-6:]
+                k = 0
+                for _i in range(len(tail) - 1, 0, -1):
+                    _ca, _cb, _chg = float(tail[_i - 1]["fut_oi_close"]), float(tail[_i]["fut_oi_close"]), float(tail[_i]["fut_oi_chg_pct"])
+                    if _ca <= 0 or _cb <= 0 or _chg <= -100 or abs(_ca / (_cb / (1 + _chg / 100)) - 1) > 0.08:
+                        break
+                    k += 1
+                if k >= 3:
+                    _seg = tail[-(k + 1):]
+                    _oi = (float(_seg[-1]["fut_oi_close"]) / float(_seg[0]["fut_oi_close"]) - 1) * 100
+                    _pf = 1.0
+                    for _r in _seg[1:]:
+                        _pf *= 1 + float(_r.get("price_chg_pct") or 0) / 100
+                    _px = (_pf - 1) * 100
+                    _pu = "up" if _px > 0.3 else "down" if _px < -0.3 else "flat"
+                    _ou = "up" if _oi > 2 else "down" if _oi < -2 else "flat"
+                    _sig = {("up", "up"): "LONG_BUILDUP", ("down", "up"): "SHORT_BUILDUP",
+                            ("up", "down"): "SHORT_COVERING", ("down", "down"): "LONG_UNWINDING"}.get((_pu, _ou))
+                    recent = {"sessions": k, "oi_pct": round(_oi, 2), "price_pct": round(_px, 2), "signal_type": _sig}
+            except (TypeError, ValueError, ZeroDivisionError, KeyError):
+                recent = None
+
         results.append({
+            "recent": recent,
             "symbol": sym,
             "period": period,
             "trading_days": actual_days,
