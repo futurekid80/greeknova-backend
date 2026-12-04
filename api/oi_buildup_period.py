@@ -285,6 +285,29 @@ def get_oi_buildup_period(supabase, period: str = "weekly", only_symbol: str = N
         cumulative_oi_pct = round((oi_factor - 1) * 100, 2)
         cumulative_price_pct = round((price_factor - 1) * 100, 2)
 
+        # Dec 4 2026: the compounding above trusts every day's stored % change. LODHA had one stored close ~12%
+        # too high (27 Nov) with the next day's change not matching it, so the window showed +35% for a real ~+15%.
+        # Inside one series the near-month contract is the same on both sides of every day, so each day's close
+        # must match the previous day's close once that day's own % change is applied. If any day disagrees by
+        # more than 8%, use the plain start-to-end change (last close vs the close implied before the first day),
+        # which does not depend on the days in between.
+        if not (rollover or bridged):
+            try:
+                _bad = False
+                for _a, _b in zip(window, window[1:]):
+                    _ca, _cb, _chg = float(_a["fut_oi_close"]), float(_b["fut_oi_close"]), float(_b["fut_oi_chg_pct"])
+                    if _ca <= 0 or _cb <= 0 or _chg <= -100:
+                        continue
+                    if abs(_ca / (_cb / (1 + _chg / 100)) - 1) > 0.08:
+                        _bad = True
+                        break
+                if _bad:
+                    _c0, _chg0 = float(window[0]["fut_oi_close"]), float(window[0]["fut_oi_chg_pct"])
+                    if _c0 > 0 and _chg0 > -100:
+                        cumulative_oi_pct = round((float(window[-1]["fut_oi_close"]) / (_c0 / (1 + _chg0 / 100)) - 1) * 100, 2)
+            except (TypeError, ValueError, ZeroDivisionError, KeyError):
+                pass
+
         if rollover or bridged:
             # Change in TOTAL (near + next) closing OI: end of the window vs the day before it. When the window
             # starts on the first day of the series, the day before belongs to the expired contract, so that
@@ -359,6 +382,27 @@ def get_oi_buildup_period(supabase, period: str = "weekly", only_symbol: str = N
                     _prev_tot = _t
                 if _ok:
                     cumulative_oi_pct = round((_chain - 1) * 100, 2)
+                # Dec 4 2026: the chain trusts every day's stored % change. If one day inside the window disagrees
+                # with the stored closes (LODHA: 27 Nov close ~12% too high and the 30 Nov change did not match it,
+                # which showed +35% for a real ~+15%), the bad day is carried into the total. Days right after an
+                # expiry are skipped (a new contract pair enters then, so a gap there is normal). When any other
+                # day disagrees by more than 8%, fall back to the plain start-to-end change in total OI, which does
+                # not depend on the days in between.
+                if _ok:
+                    _inconsistent = False
+                    for _r in calc_rows:
+                        _i = rows_sorted.index(_r)
+                        if _i == 0:
+                            continue
+                        _pr = rows_sorted[_i - 1]
+                        if series_start and _pr["trade_date"] < series_start:
+                            continue
+                        _pt, _ip = _tot(_pr), _implied_prev(_r)
+                        if _pt and _ip and abs(_pt / _ip - 1) > 0.08:
+                            _inconsistent = True
+                            break
+                    if _inconsistent:
+                        cumulative_oi_pct = round((end_tot / base_tot - 1) * 100, 2)
             except (TypeError, ValueError, ZeroDivisionError):
                 pass
             price_factor = 1.0
