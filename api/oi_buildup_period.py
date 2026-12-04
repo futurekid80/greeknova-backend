@@ -122,7 +122,7 @@ def _get_net_delta_map(supabase):
     return net_delta_map
 
 
-def get_oi_buildup_period(supabase, period: str = "weekly", only_symbol: str = None) -> dict:
+def get_oi_buildup_period(supabase, period: str = "weekly", only_symbol: str = None, sector: str = None) -> dict:
     # Nov 30 2026: only_symbol = look up ONE stock (the page's search box). That stock is returned even when its
     # move is under the +/-2% cut-off or Neutral, and outside the top 30, so a member can check any stock.
     only_symbol = (only_symbol or "").strip().upper() or None
@@ -408,6 +408,14 @@ def get_oi_buildup_period(supabase, period: str = "weekly", only_symbol: str = N
 
     results.sort(key=lambda x: -abs(x["cumulative_oi_pct"]))
 
+    # Dec 4 2026: every row carries its sector, and the page can ask for ONE sector. The sector filter
+    # is applied before the top-30 cut, so a sector's stocks are never hidden behind other sectors' bigger moves.
+    from services.sector_map import SYMBOL_SECTOR
+    for r in results:
+        r["sector"] = SYMBOL_SECTOR.get(r["symbol"])
+    if sector and not only_symbol:
+        results = [r for r in results if r.get("sector") == sector]
+
     # Days actually covered (the weekly view is shorter than 5 days right after a new series starts),
     # so the page header says what the numbers really span.
     shown_days = max((r["trading_days"] for r in results), default=days)
@@ -418,7 +426,8 @@ def get_oi_buildup_period(supabase, period: str = "weekly", only_symbol: str = N
         "total": len(results),
         "rollover_week": rollover,
         "series_bridge": any_bridge,
-        "results": results if only_symbol else results[:30],
+        "results": results if (only_symbol or sector) else results[:30],
+        "sector": sector,
         "searched_symbol": only_symbol,
         "corp_action_skipped": bool(only_symbol and only_symbol in ca_syms),
         # Nov 30 2026: when nothing matches the exact symbol, offer close matches ("APOLLO" -> APOLLOHOSP, APOLLOTYRE)
