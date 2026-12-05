@@ -5189,6 +5189,15 @@ def admin_sector_intel(request: Request, refresh: int = 0):
     from services.sector_intel import compute
     return compute(get_supabase(), force=bool(refresh))
 
+@app.get("/admin/sector-rs")
+def admin_sector_rs(request: Request, refresh: int = 0):
+    # Dec 5 2026 experiment: price-first sector rotation (relative strength, participation, momentum) + market breadth.
+    from services.admin_members import verify_admin
+    if not verify_admin(request.headers.get("authorization", "")):
+        return JSONResponse({"error": "Not authorized"}, status_code=403)
+    from services.sector_rs import compute
+    return compute(get_supabase(), force=bool(refresh))
+
 @app.post("/waitlist-join")
 async def waitlist_join(request: Request):
     body = await request.json()
