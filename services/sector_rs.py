@@ -263,6 +263,18 @@ def compute(supabase, force=False):
         rs20_prior = (r20_prior - mk20_prior) if (r20_prior is not None and mk20_prior is not None) else None
         mom = round(rs[20] - rs20_prior, 2) if rs20_prior is not None else None
 
+        # Where this sector sat 5 and 10 sessions ago on the map (RS now vs momentum), for the trail behind its bubble.
+        def rs_at(e):
+            if e < 20:
+                return None
+            r, m = sec_med(e, 20), market_med(e, 20)
+            return (r - m) if (r is not None and m is not None) else None
+        rs_1, rs_2, rs_3 = rs_at(last - 5), rs_at(last - 10), rs_at(last - 15)
+        trail = []
+        if rs_1 is not None and rs_2 is not None and rs_3 is not None:
+            trail = [{"rs20": round(rs_2, 2), "momentum": round(rs_2 - rs_3, 2)},
+                     {"rs20": round(rs_1, 2), "momentum": round(rs_1 - rs_2, 2)}]
+
         ab = [_above20(stocks[s], last) for s in syms]
         ab_valid = [a for a in ab if a is not None]
         participation = round(sum(1 for a in ab_valid if a) / len(ab_valid) * 100.0) if ab_valid else None
@@ -293,7 +305,7 @@ def compute(supabase, force=False):
             "ret5": round(r5, 2) if r5 is not None else None, "ret20": round(r20, 2),
             "ret60": round(r60, 2) if r60 is not None else None,
             "rs5": rs[5], "rs20": rs[20], "rs60": rs[60], "momentum": mom, "phase": phase,
-            "participation": participation, "oi_counts": counts, "stock_rows": stock_rows,
+            "participation": participation, "trail": trail, "oi_counts": counts, "stock_rows": stock_rows,
         })
 
     # rank by 20-day RS now vs 5 sessions ago (only sectors with enough stocks, so tiny ones do not distort ranks)
