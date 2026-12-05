@@ -42,7 +42,25 @@ _cache = {"t": 0.0, "data": None}
 CACHE_SECONDS = 900
 
 
+# Dec 5 2026: BFSI (52 stocks) mixed banks, lenders, insurers and brokers, so its median described nobody. Split for this
+# page only (the sector filters on the member pages still use the plain sector map).
+BFSI_SPLIT = {}
+for _sym in ("AXISBANK", "HDFCBANK", "ICICIBANK", "KOTAKBANK", "INDUSINDBK", "FEDERALBNK", "IDFCFIRSTB", "AUBANK", "BANDHANBNK", "RBLBANK", "YESBANK"):
+    BFSI_SPLIT[_sym] = "Private Banks"
+for _sym in ("SBIN", "BANKBARODA", "PNB", "CANBK", "UNIONBANK", "INDIANB", "BANKINDIA", "MAHABANK"):
+    BFSI_SPLIT[_sym] = "PSU Banks"
+for _sym in ("BAJFINANCE", "BAJAJFINSV", "CHOLAFIN", "SHRIRAMFIN", "LTF", "ABCAPITAL", "MUTHOOTFIN", "MANAPPURAM", "LICHSGFIN",
+             "PNBHOUSING", "SBICARD", "JIOFIN", "PFC", "RECLTD", "IRFC", "IREDA"):
+    BFSI_SPLIT[_sym] = "NBFC & Lenders"
+for _sym in ("HDFCLIFE", "SBILIFE", "ICICIPRULI", "ICICIGI", "LICI", "MFSL"):
+    BFSI_SPLIT[_sym] = "Insurance"
+for _sym in ("HDFCAMC", "NAM-INDIA", "360ONE", "MOTILALOFS", "ANGELONE", "BSE", "CAMS", "CDSL", "KFINTECH", "MCX", "IEX"):
+    BFSI_SPLIT[_sym] = "Capital Markets"
+
+
 def _sector_of(sym):
+    if sym in BFSI_SPLIT:
+        return BFSI_SPLIT[sym]
     s = SYMBOL_SECTOR.get(sym)
     return MERGE.get(s, s) if s else None
 
