@@ -51,7 +51,7 @@ def _fetch(supabase):
     rows, lo = [], 0
     while True:
         res = supabase.from_("daily_oi_summary").select(
-            "symbol,trade_date,price_chg_pct,fut_oi_chg_pct,fut_oi_chg_pct_next,fut_oi_close,fut_oi_close_next"
+            "symbol,trade_date,close_price,price_chg_pct,fut_oi_chg_pct,fut_oi_chg_pct_next,fut_oi_close,fut_oi_close_next"
         ).gte("trade_date", HISTORY_FROM).order("trade_date").range(lo, lo + 999).execute().data or []
         rows += res
         if len(res) < 1000:
@@ -83,9 +83,16 @@ def _build_prices(rows, excluded):
             p = float(r["price_chg_pct"]) if r.get("price_chg_pct") is not None else None
         except (TypeError, ValueError):
             p = None
-        st = stocks.setdefault(sym, {"sec": sec, "lp": [None] * len(dates)})
+        st = stocks.setdefault(sym, {"sec": sec, "lp": [None] * len(dates), "cl": [None] * len(dates), "bad": set()})
+        try:
+            c = float(r["close_price"]) if r.get("close_price") is not None else None
+            st["cl"][didx[r["trade_date"]]] = c if c and c > 0 else None
+        except (TypeError, ValueError):
+            pass
         if p is not None and -99 < p < 99 and abs(p) <= MAX_DAILY_MOVE:
             st["lp"][didx[r["trade_date"]]] = math.log(1 + p / 100.0)
+        elif p is not None:
+            st["bad"].add(didx[r["trade_date"]])
     # cumulative index (missing days contribute no move) and a count of missing days to reject thin stocks
     for st in stocks.values():
         cum, idx = 0.0, []
@@ -97,13 +104,26 @@ def _build_prices(rows, excluded):
 
 
 def _ret(st, e, k):
+    """Return over k trading days ending at e. Uses closing prices, so a few missing stored days (the data has
+    holes, e.g. early Sept) do not blank a window: the start is the nearest stored close within 4 days before it.
+    A day with a move beyond MAX_DAILY_MOVE inside the window (split, bad data) rejects the stock."""
     lo = e - k
     if lo < 0:
         return None
-    seg = st["lp"][lo + 1:e + 1]
-    if any(v is None for v in seg):
+    cl = st["cl"]
+    end = cl[e]
+    if end is None:
         return None
-    return (st["idx"][e] / st["idx"][lo] - 1) * 100.0
+    base = None
+    for j in range(lo, max(lo - 5, -1), -1):
+        if cl[j] is not None:
+            base = cl[j]
+            break
+    if base is None:
+        return None
+    if any(lo < i <= e for i in st["bad"]):
+        return None
+    return (end / base - 1) * 100.0
 
 
 def _above20(st, e):
