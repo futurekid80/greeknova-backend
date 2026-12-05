@@ -38,6 +38,14 @@ MERGE = {
     "Pharma": "Pharma & Healthcare",
 }
 
+# Quiet build-up (stealth) read: a stock whose futures OI rose clearly over the last 5 sessions while its price stayed
+# within a narrow band. Same idea as the Stealth tiers on the member pages, measured per sector as a share of its stocks.
+STEALTH_OI = 4.0        # OI change over 5 sessions, % (near + next month combined), at least this much UP
+STEALTH_PX = 3.0        # price change over 5 sessions stays within +/- this %
+EARLY_SHARE = 30.0      # % of a sector's stocks in quiet build-up for the sector to count as "early build"
+EARLY_RS = 1.0          # ... while its 20-day RS is not yet clearly ahead of the market (RS <= this)
+MIN_VALID = 5           # stocks with a usable 5-day OI read needed before a sector gets a share
+
 _cache = {"t": 0.0, "data": None}
 CACHE_SECONDS = 900
 
@@ -175,6 +183,38 @@ def _oi_states(rows, dates, members):
     return out
 
 
+def _stealth_read(syms, st2, e, window_fn):
+    n = q = 0
+    names = []
+    for sym in syms:
+        st = st2.get(sym)
+        if not st:
+            continue
+        w = window_fn(st, e, 5)
+        if not w:
+            continue
+        n += 1
+        oi, px = w
+        if oi >= STEALTH_OI and abs(px) <= STEALTH_PX:
+            q += 1
+            names.append({"symbol": sym, "oi": round(oi, 1), "px": round(px, 1)})
+    if n < MIN_VALID:
+        return None
+    names.sort(key=lambda x: -x["oi"])
+    return {"share": q / n * 100.0, "count": q, "n": n, "names": names}
+
+
+def _fwd(stocks, syms, e, h):
+    """Average price move of the given stocks over the h sessions after e (None if not enough stocks have the data)."""
+    vals = []
+    for sym in syms:
+        seg = stocks[sym]["lp"][e + 1:e + h + 1]
+        if len(seg) < h or any(v is None for v in seg):
+            continue
+        vals.append((math.exp(sum(seg)) - 1) * 100.0)
+    return sum(vals) / len(vals) if len(vals) >= 3 else None
+
+
 def compute(supabase, force=False):
     if not force and _cache["data"] and time.time() - _cache["t"] < CACHE_SECONDS:
         return _cache["data"]
@@ -263,6 +303,71 @@ def compute(supabase, force=False):
         s["rank20"] = i + 1
     sectors.sort(key=lambda s: (s["low_confidence"], -(s["rs20"] if s["rs20"] is not None else -999)))
 
+    # ---- quiet build-up (stealth) share per sector + history check -------------------------------------------------
+    history_check = []
+    try:
+        from services.sector_intel import _build as _oi_build, _window as _oi_window
+        d2, st2 = _oi_build(rows)
+        if d2 == dates:
+            sec_syms = {sec: syms for sec, syms in by_sector.items()}
+            for sx in sectors:
+                syms = sec_syms.get(sx["sector"], [])
+                now = _stealth_read(syms, st2, last, _oi_window)
+                before = _stealth_read(syms, st2, prior, _oi_window)
+                if now:
+                    sx["stealth"] = {"share": round(now["share"]), "count": now["count"], "n": now["n"],
+                                     "share_5d_ago": round(before["share"]) if before else None, "names": now["names"][:6]}
+                    sx["early"] = (not sx["low_confidence"]) and now["share"] >= EARLY_SHARE and sx["rs20"] <= EARLY_RS
+                else:
+                    sx["stealth"], sx["early"] = None, False
+
+            mk_cache, fm_cache = {}, {}
+            all_syms = list(stocks.keys())
+
+            def mk_at(e):
+                if e not in mk_cache:
+                    mk_cache[e] = market_med(e, 20)
+                return mk_cache[e]
+
+            buckets = {"Early build (stealth share up, RS not yet ahead)": [], "High stealth share, RS already ahead": [], "Everything else": []}
+            keys = list(buckets.keys())
+            first_e = next((i for i in range(n_days) if any(st2[sy]["oi"][i] is not None for sy in list(st2)[:30])), n_days) + 6
+            for sec, syms in by_sector.items():
+                if len(syms) < MIN_STOCKS:
+                    continue
+                for e in range(max(first_e, 21), n_days - 5):
+                    rd = _stealth_read(syms, st2, e, _oi_window)
+                    if not rd:
+                        continue
+                    m20 = mk_at(e)
+                    ret = [v for v in (_ret(stocks[sy], e, 20) for sy in syms) if v is not None]
+                    if m20 is None or len(ret) < 3:
+                        continue
+                    rs = _median(ret) - m20
+                    hi = rd["share"] >= EARLY_SHARE
+                    b = keys[0] if (hi and rs <= EARLY_RS) else keys[1] if hi else keys[2]
+                    row = {}
+                    for h in (5, 10):
+                        if e + h >= n_days:
+                            row[h] = None
+                            continue
+                        f = _fwd(stocks, syms, e, h)
+                        if (e, h) not in fm_cache:
+                            fm_cache[(e, h)] = _fwd(stocks, all_syms, e, h)
+                        m = fm_cache[(e, h)]
+                        row[h] = (f - m) if (f is not None and m is not None) else None
+                    buckets[b].append(row)
+            for name, lst in buckets.items():
+                out = {"label": name, "sector_days": len(lst)}
+                for h in (5, 10):
+                    vals = [r[h] for r in lst if r.get(h) is not None]
+                    out[f"n{h}"] = len(vals)
+                    out[f"excess_{h}d_pct"] = round(sum(vals) / len(vals), 2) if vals else None
+                    out[f"beat_{h}d_pct"] = round(sum(1 for v in vals if v > 0) / len(vals) * 100) if vals else None
+                history_check.append(out)
+    except Exception as e:
+        print(f"[SectorRS] stealth block failed (non-fatal): {e}")
+
     # market breadth series
     series = []
     cum = 0
@@ -301,7 +406,7 @@ def compute(supabase, force=False):
                    "ret60": round(mk[60], 2) if mk[60] is not None else None},
         "breadth": {"adv": series[-1]["adv"], "dec": series[-1]["dec"], "pct_above20": today_pct,
                     "percentile": pctile, "zone": zone, "history_days": len(valid), "series": series[-60:]},
-        "sectors": sectors,
+        "sectors": sectors, "history_check": history_check,
         "note": "Relative strength is the sector's typical (median) stock minus the typical stock of the whole F&O universe. "
                 "History is a few months, so extremes are 'versus the last few months', not a market-cycle claim.",
     }
