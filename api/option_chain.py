@@ -157,8 +157,15 @@ def get_option_chain(symbol: str = "NIFTY", expiry: str = None):
         ce_ltp = ce.get("last_price", 0) or 0
         pe_ltp = pe.get("last_price", 0) or 0
 
-        ce_iv  = calculate_iv(ce_ltp, F, strike, T, r_f, True)
-        pe_iv  = calculate_iv(pe_ltp, F, strike, T, r_f, False)
+        # Dec 6 2026 (member Roomy): a strike that has not traded today still carries an OLD last price
+        # (earlier day), and solving IV from it against today's price gives a false jump that then shows up
+        # as an "IV spike". 2,779 strikes across 222 stocks were in that state on Fri 4 Dec's last snapshot
+        # (OI >= 500, zero volume). Only solve IV for a side that has actually traded today (volume >= 1);
+        # otherwise iv is None ("--" on the page) and the side is marked no_trade.
+        ce_traded = (ce.get("volume") or 0) >= 1
+        pe_traded = (pe.get("volume") or 0) >= 1
+        ce_iv  = calculate_iv(ce_ltp, F, strike, T, r_f, True) if ce_traded else None
+        pe_iv  = calculate_iv(pe_ltp, F, strike, T, r_f, False) if pe_traded else None
         ce_sig = (ce_iv / 100) if ce_iv else 0.25
         pe_sig = (pe_iv / 100) if pe_iv else 0.25
 
@@ -168,6 +175,7 @@ def get_option_chain(symbol: str = "NIFTY", expiry: str = None):
             "ce": {
                 "ltp":    ce_ltp,
                 "iv":     ce_iv,
+                "no_trade": not ce_traded,
                 "oi":     ce.get("oi", 0),
                 "volume": ce.get("volume", 0),
                 "tradingsymbol": ce.get("tradingsymbol"),
@@ -176,6 +184,7 @@ def get_option_chain(symbol: str = "NIFTY", expiry: str = None):
             "pe": {
                 "ltp":    pe_ltp,
                 "iv":     pe_iv,
+                "no_trade": not pe_traded,
                 "oi":     pe.get("oi", 0),
                 "volume": pe.get("volume", 0),
                 "tradingsymbol": pe.get("tradingsymbol"),
@@ -376,7 +385,8 @@ def get_option_chain_spikes(symbol: str = "NIFTY", expiry: str = None):
                 # that as "no volume this window".
                 interval_vol_by_strike[side][s] = vol if prev is None else max(0, vol - prev)
                 prev_cum_vol[side][s] = vol
-                liquid = oi >= MIN_OI_FOR_IV or vol >= MIN_VOL_FOR_IV
+                # Dec 6 2026: must also have traded today -- OI alone is not enough (stale last price, see live chain).
+                liquid = vol >= 1 and (oi >= MIN_OI_FOR_IV or vol >= MIN_VOL_FOR_IV)
                 liquid_by_strike[side][s] = liquid
                 iv = None
                 if liquid:

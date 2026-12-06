@@ -152,8 +152,9 @@ def get_historical_chain(symbol: str, date_str: str, timestamp: str = None, expi
         ce_ltp = ce.get("last_price", 0) or 0
         pe_ltp = pe.get("last_price", 0) or 0
 
-        ce_iv = calculate_iv(ce_ltp, spot, strike, T, r_f, True)
-        pe_iv = calculate_iv(pe_ltp, spot, strike, T, r_f, False)
+        # Dec 6 2026: no IV for a side that had not traded by this snapshot (its last price is from an earlier day).
+        ce_iv = calculate_iv(ce_ltp, spot, strike, T, r_f, True) if (ce.get("volume") or 0) >= 1 else None
+        pe_iv = calculate_iv(pe_ltp, spot, strike, T, r_f, False) if (pe.get("volume") or 0) >= 1 else None
         ce_sig = (ce_iv / 100) if ce_iv else 0.25
         pe_sig = (pe_iv / 100) if pe_iv else 0.25
 
