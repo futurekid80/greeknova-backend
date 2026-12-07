@@ -739,8 +739,17 @@ async def lifespan(app: FastAPI):
                     return
                 if not ((9, 15) <= (now.hour, now.minute) <= (15, 35)):
                     return
-            from services.option_stealth_buildup import run_persist_tick
-            print(f"[OptionStealth] tick: {run_persist_tick(get_supabase(), on_full=_stealth_store_full)}")
+            # Dec 7 2026: the heavy scan runs in its own process so it can't freeze the web server (~30s stall
+            # every 5 min = Pulse "Couldn't load live index data"). Falls back to the old in-process run only if
+            # the worker process cannot be started at all. Set STEALTH_IN_PROCESS=1 to force the old behaviour.
+            _res = None
+            if os.environ.get("STEALTH_IN_PROCESS") != "1":
+                from services.stealth_worker import run_persist_tick_isolated
+                _res = run_persist_tick_isolated(on_full=_stealth_store_full)
+            if _res is None:
+                from services.option_stealth_buildup import run_persist_tick
+                _res = run_persist_tick(get_supabase(), on_full=_stealth_store_full)
+            print(f"[OptionStealth] tick: {_res}")
         except Exception as e:
             print(f"[OptionStealth] tick job failed: {e}")
     scheduler.add_job(_run_option_stealth_job, "cron", hour="9-15", minute="*/5", second=45, timezone="Asia/Kolkata", id="option_stealth_tick", max_instances=1, coalesce=True)
