@@ -444,7 +444,7 @@ def persist_scan_result(supabase, window: str, result: dict) -> int:
         pass
 
     existing_rows = supabase.from_("option_stealth_events").select(
-        "event_key, first_seen, last_seen, times_seen, best_tier, peak_oi_pct"
+        "event_key, first_seen, last_seen, times_seen, best_tier, peak_oi_pct, activity, activity_since"
     ).eq("scan_date", scan_date).eq("window", window).execute().data or []
     existing = {r["event_key"]: r for r in existing_rows}
 
@@ -464,11 +464,18 @@ def persist_scan_result(supabase, window: str, result: dict) -> int:
             times_seen = int(prev.get("times_seen") or 1) + 1
             best_tier = h["tier"] if TIER_RANK[h["tier"]] < TIER_RANK.get(prev.get("best_tier") or "WATCH", 2) else prev.get("best_tier")
             peak_oi = max(float(prev.get("peak_oi_pct") or 0), h["oi_pct"])
+            # Dec 8 2026: when the Activity label (Writing / Buying / Quiet) last changed. Unchanged label keeps its
+            # time; rows saved before this column existed fall back to first_seen (best available).
+            if prev.get("activity") == h.get("activity"):
+                activity_since = prev.get("activity_since") or first_seen
+            else:
+                activity_since = ts_new
         else:
             first_seen = ts_new
             times_seen = 1
             best_tier = h["tier"]
             peak_oi = h["oi_pct"]
+            activity_since = ts_new
         rows.append({
             "event_key": key, "scan_date": scan_date, "window": window,
             "symbol": h["symbol"], "tradingsymbol": h["tradingsymbol"],
@@ -482,6 +489,7 @@ def persist_scan_result(supabase, window: str, result: dict) -> int:
             "is_confluence": bool(h.get("is_confluence")),
             "activity_v2": h.get("activity_v2"), "iv_rel_v2": h.get("iv_rel_v2"),
             "first_seen": first_seen, "last_seen": ts_new, "times_seen": times_seen,
+            "activity_since": activity_since,
         })
         # Nov 9 2026: keep each strike's share of its chain in the database too, so a server restart does not
         # change the Buyer's shortlist (it used to live only in memory). Left out when unknown so it never wipes a saved value.
