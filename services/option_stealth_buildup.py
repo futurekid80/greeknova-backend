@@ -500,6 +500,33 @@ def persist_scan_result(supabase, window: str, result: dict) -> int:
     return len(rows)
 
 
+def attach_since(supabase, window: str, result: dict) -> dict:
+    """Dec 9 2026: give the LIVE view the same "Since" time the saved view has. Each live hit that already has a
+    saved row gets first_seen / activity_since from it (read-only, one small query per window per scan). Hits with no
+    saved row are left alone, so the page shows no time line for them rather than a wrong one. Never raises."""
+    try:
+        hits = (result or {}).get("hits") or []
+        ts_new = (result or {}).get("ts_new")
+        if not hits or not ts_new:
+            return result
+        scan_date = ts_new[:10]
+        rows = supabase.from_("option_stealth_events").select("event_key, first_seen, activity, activity_since") \
+            .eq("scan_date", scan_date).eq("window", window).limit(5000).execute().data or []
+        by_key = {r["event_key"]: r for r in rows}
+        for h in hits:
+            prev = by_key.get(f"{scan_date}|{window}|{h.get('tradingsymbol')}")
+            if not prev:
+                continue
+            h["first_seen"] = prev.get("first_seen")
+            if prev.get("activity") == h.get("activity"):
+                h["activity_since"] = prev.get("activity_since") or prev.get("first_seen")
+            else:
+                h["activity_since"] = ts_new
+    except Exception as e:
+        print(f"[OptionStealth] attach_since skipped: {e}")
+    return result
+
+
 def filter_result_zone(result: dict, zone) -> dict:
     """Nov 19 2026: cut a zone="all" scan result down to one strike zone. The zone is only a filter on each
     hit's strikes_away (the scan applies the very same in_zone test per hit), so a zone="all" result filtered

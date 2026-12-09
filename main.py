@@ -4143,6 +4143,8 @@ def _stealth_store_full(window, full):
             if window == "eod":
                 from services.option_stealth_buildup import enrich_intraday
                 res = enrich_intraday(get_supabase(), full)
+            from services.option_stealth_buildup import attach_since
+            res = attach_since(get_supabase(), window, res)
             _STEALTH_SCAN_CACHE[(None, "all", window, False)] = (time.time(), res)
         except Exception as e:
             print(f"[OptionStealth] cache warm failed for {window}: {e}")
@@ -4158,6 +4160,8 @@ def _stealth_compute_and_cache(key):
         from services.option_stealth_buildup import enrich_intraday
         result = enrich_intraday(get_supabase(), result)
     if not (isinstance(result, dict) and result.get("error")):
+        from services.option_stealth_buildup import attach_since
+        result = attach_since(get_supabase(), key[2], result)
         _STEALTH_SCAN_CACHE[key] = (time.time(), result)
     return result
 
