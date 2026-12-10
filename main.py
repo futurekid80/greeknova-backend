@@ -3244,6 +3244,15 @@ def cpr_levels(symbol: str):
     from api.cpr import get_cpr_levels_for_symbol
     return get_cpr_levels_for_symbol(symbol.upper())
 
+@app.get("/index-ratio")
+def index_ratio(a: str = "BANKNIFTY", b: str = "NIFTY", days: int = 120):
+    from api.index_ratio import get_index_ratio
+    try:
+        return get_index_ratio(a, b, days)
+    except Exception as e:
+        print(f"[INDEX-RATIO] failed: {e}")
+        return {"error": "Could not load", "daily": [], "today": []}
+
 @app.get("/index-data")
 def index_data():
     import time
