@@ -519,6 +519,19 @@ async def lifespan(app: FastAPI):
         _run_gamma_exposure_refresh_job, "interval", minutes=3,
         id="gamma_exposure_refresh", next_run_time=_gex_job_now.now()
     )
+    # Dec 11 2026: personal price alerts -- own job, so the capture/alert jobs are never touched or delayed.
+    def _run_price_alert_job():
+        try:
+            from utils.market_calendar import is_trading_day
+            from datetime import datetime as _dt
+            import pytz as _pytz
+            _n = _dt.now(_pytz.timezone("Asia/Kolkata"))
+            if is_trading_day(_n.date()) and (9*60+15) <= (_n.hour*60+_n.minute) <= (15*60+40):
+                from api.price_alerts import run_price_alert_check
+                run_price_alert_check()
+        except Exception as e:
+            print(f"[PriceAlerts] job failed: {e}")
+    scheduler.add_job(_run_price_alert_job, "interval", minutes=2, id="price_alerts_check", max_instances=1, coalesce=True)
     def _run_push_checks_job():
         try:
             from services.push_checker import run_push_checks
@@ -1286,6 +1299,8 @@ from services.kite_byot import router as kite_byot_router
 app.include_router(kite_byot_router, tags=["BYOT"])
 from services.earnings_calendar import router as earnings_router
 app.include_router(earnings_router, tags=["Earnings"])
+from api.price_alerts import router as price_alerts_router
+app.include_router(price_alerts_router, tags=["PriceAlerts"])
 
 app.add_middleware(
     CORSMiddleware,
