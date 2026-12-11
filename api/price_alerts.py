@@ -35,6 +35,25 @@ async def _who(request: Request):
     return await who(request)
 
 
+_SYM_CACHE: dict = {"t": 0, "v": []}
+
+
+@router.get("/price-alerts/symbols")
+async def alert_symbols(request: Request):
+    """Every symbol a member can set an alert on (F&O stocks + the main indices), for the type-ahead list."""
+    email, bad = await _who(request)
+    if bad:
+        return bad
+    import time
+    if time.time() - _SYM_CACHE["t"] < 3600 and _SYM_CACHE["v"]:
+        return {"symbols": _SYM_CACHE["v"]}
+    sb = get_supabase()
+    rows = sb.from_("fno_universe_state").select("symbol").limit(1000).execute().data or []
+    syms = sorted({r["symbol"] for r in rows if r.get("symbol")} | {"NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY"})
+    _SYM_CACHE.update({"t": time.time(), "v": syms})
+    return {"symbols": syms}
+
+
 @router.get("/price-alerts")
 async def list_alerts(request: Request, endpoint: str = ""):
     email, bad = await _who(request)
