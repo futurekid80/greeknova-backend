@@ -532,6 +532,28 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             print(f"[PriceAlerts] job failed: {e}")
     scheduler.add_job(_run_price_alert_job, "interval", minutes=2, id="price_alerts_check", max_instances=1, coalesce=True)
+    # Dec 11 2026: keep UOA and Options Jungle warm (default view), so the first visitor after a restart/deploy
+    # isn't the one who waits ~2 min. Own job; runs once shortly after boot, then every 4 min in market hours.
+    def _run_warm_pages_job():
+        try:
+            from utils.market_calendar import is_trading_day
+            from datetime import datetime as _dt
+            import pytz as _pytz
+            _n = _dt.now(_pytz.timezone("Asia/Kolkata"))
+            _live = is_trading_day(_n.date()) and (9*60+10) <= (_n.hour*60+_n.minute) <= (15*60+45)
+            if not _live and getattr(_run_warm_pages_job, "_ran", False):
+                return
+            _run_warm_pages_job._ran = True
+            # the pages ask for the latest available date explicitly (and Jungle's default filters are 5 / 20)
+            _d = oi_dates("NIFTY").get("dates") or []
+            _latest = max(_d) if _d else None
+            uoa(_latest, "all")
+            options_jungle(5.0, 20.0, _latest, "all")
+        except Exception as e:
+            print(f"[WarmPages] job failed: {e}")
+    from datetime import datetime as _warm_dt, timedelta as _warm_td
+    scheduler.add_job(_run_warm_pages_job, "interval", minutes=4, id="warm_pages", max_instances=1, coalesce=True,
+                      next_run_time=_warm_dt.now() + _warm_td(seconds=90))
     def _run_push_checks_job():
         try:
             from services.push_checker import run_push_checks
