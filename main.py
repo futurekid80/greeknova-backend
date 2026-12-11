@@ -3404,7 +3404,11 @@ def index_data():
 @app.get("/options-jungle")
 def options_jungle(oi_threshold: float = 10.0, vol_threshold: float = 50.0, date: str = None, strike_zone: str = "all"):
     from api.options_jungle import get_options_jungle
-    return get_options_jungle(oi_threshold, vol_threshold, date, strike_zone)
+    # Dec 11 2026: was uncached, so every visit re-ran a ~30s full scan. Now one shared copy per filter
+    # combination (60s live / 10 min closed); an expired copy is served instantly while it refreshes behind.
+    return _swr_cached(f"jungle|{oi_threshold}|{vol_threshold}|{date}|{strike_zone}",
+                       lambda: get_options_jungle(oi_threshold, vol_threshold, date, strike_zone),
+                       ttl_market=60, ttl_closed=600)
 
 @app.get("/relative-strength")
 def relative_strength(benchmark: str = "NIFTY"):
