@@ -246,6 +246,66 @@ def save_preferences(supabase, endpoint: str, enabled_signals: list, spike_thres
         return {"error": str(e)}
 
 
+# ---- Dec 12 2026: alerts by SCREEN (preview, behind /alerts?v=new) -------------------------------
+# A device can mute whole screens (jungle / uoa) and opt in to Strike Stealth ELITE alerts with its own
+# minimum OI build and minimum money added. Stored on the same push_subscriptions row, saved through
+# their own endpoint so the existing signal/threshold saves are untouched.
+SCREEN_NAMES = ["jungle", "uoa"]
+
+
+def _screen_of(alert: dict):
+    url = str(alert.get("url") or "")
+    if url.startswith("/jungle"):
+        return "jungle"
+    if url.startswith("/uoa"):
+        return "uoa"
+    return None
+
+
+def get_screens(supabase, endpoint: str) -> dict:
+    try:
+        res = supabase.from_("push_subscriptions").select("muted_screens, stealth_enabled, stealth_min_oi_pct, stealth_min_money").eq("endpoint", endpoint).limit(1).execute()
+        if not res.data:
+            return {"error": "Subscription not found"}
+        r = res.data[0]
+        return {
+            "muted_screens": r.get("muted_screens") or [],
+            "stealth_enabled": bool(r.get("stealth_enabled")),
+            "stealth_min_oi_pct": float(r.get("stealth_min_oi_pct") or 100),
+            "stealth_min_money": float(r["stealth_min_money"]) if r.get("stealth_min_money") is not None else None,
+        }
+    except Exception as e:
+        print(f"[Push] Get screens failed: {e}")
+        return {"error": "Could not load"}
+
+
+def save_screens(supabase, endpoint: str, body: dict) -> dict:
+    update = {}
+    if "muted_screens" in body:
+        update["muted_screens"] = [x for x in (body.get("muted_screens") or []) if x in SCREEN_NAMES]
+    if "stealth_enabled" in body:
+        update["stealth_enabled"] = bool(body.get("stealth_enabled"))
+    if body.get("stealth_min_oi_pct") is not None:
+        try:
+            update["stealth_min_oi_pct"] = min(max(float(body["stealth_min_oi_pct"]), 0), 100000)
+        except Exception:
+            pass
+    if "stealth_min_money" in body:
+        m = body.get("stealth_min_money")
+        try:
+            update["stealth_min_money"] = None if m in (None, "", 0) else min(max(float(m), 0), 1e11)
+        except Exception:
+            update["stealth_min_money"] = None
+    if not update:
+        return {"status": "nothing to save"}
+    try:
+        supabase.from_("push_subscriptions").update(update).eq("endpoint", endpoint).execute()
+        return {"status": "saved"}
+    except Exception as e:
+        print(f"[Push] Save screens failed: {e}")
+        return {"error": "Could not save"}
+
+
 FAILURE_CLEANUP_THRESHOLD = 5  # consecutive non-404/410 failures before auto-removing
 
 
@@ -334,6 +394,18 @@ def _get_push_pool():
     return _PUSH_POOL
 
 
+def _fmt_rupees(v) -> str:
+    try:
+        v = float(v)
+    except Exception:
+        return ""
+    if v >= 1e7:
+        return f"₹{v / 1e7:.2f} Cr"
+    if v >= 1e5:
+        return f"₹{v / 1e5:.1f} L"
+    return f"₹{v:,.0f}"
+
+
 def broadcast_alert(supabase, alert: dict):
     """
     Send an alert to every subscribed device whose threshold the alert clears.
@@ -363,6 +435,8 @@ def broadcast_alert(supabase, alert: dict):
         if spot is not None:
             alert["spot"] = spot
     try:
+        if alert.get("signal") == "STEALTH_ELITE":
+            raise RuntimeError("stealth alerts are push-only (not in the shared alert feed)")
         supabase.from_("alert_log").insert({
             "spot":         spot,
             "symbol":       alert.get("symbol"),
@@ -380,7 +454,8 @@ def broadcast_alert(supabase, alert: dict):
             "strikes_away": alert_strikes_away,
         }).execute()
     except Exception as e:
-        print(f"[Push] alert_log persist failed: {e}")
+        if alert.get("signal") != "STEALTH_ELITE":
+            print(f"[Push] alert_log persist failed: {e}")
 
     # Oct 31 2026 (Pawan/Vinod, alert noise): Friday's log showed 42% of
     # alerts were repeats of the same stock+signal+strike (one fired 31x).
@@ -415,7 +490,37 @@ def broadcast_alert(supabase, alert: dict):
     sent = 0
     send_jobs = []
 
+    is_stealth = alert.get("signal") == "STEALTH_ELITE"
+    screen = _screen_of(alert)
     for sub in subs:
+        if is_stealth:
+            # Strike Stealth ELITE: opt-in per device, with its OWN minimum OI build and minimum money added
+            if not sub.get("stealth_enabled"):
+                continue
+            if oi_pct is not None and oi_pct < float(sub.get("stealth_min_oi_pct") or 100):
+                continue
+            _mm = sub.get("stealth_min_money")
+            if _mm is not None and float(alert.get("moneyAdded") or 0) < float(_mm):
+                continue
+            if alert.get("strike") is not None and not _in_zone(alert_strikes_away, sub.get("strike_zone") or "all"):
+                continue
+            _signal_label = "Stealth Elite"
+            _act = str(alert.get("activity") or "").title()
+            _strike_part = f" {alert.get('strike'):g}{alert.get('optionType', '')}" if alert.get("strike") is not None else ""
+            _stats = [f"OI +{alert.get('oiPct'):g}%"] if alert.get("oiPct") is not None else []
+            if alert.get("moneyAdded"):
+                _stats.append(f"Money added {_fmt_rupees(alert.get('moneyAdded'))}")
+            if alert.get("ltp") is not None:
+                _stats.append(f"LTP ₹{alert.get('ltp')}")
+            send_jobs.append((sub, {
+                "title": f"{_signal_label}{' · ' + _act if _act else ''} — {alert.get('symbol', '')}{_strike_part}",
+                "body": " | ".join(_stats),
+                "url": alert.get("url", "/strike-stealth"),
+                "alert": alert,
+            }))
+            continue
+        if screen and screen in (sub.get("muted_screens") or []):
+            continue
         oi_threshold = float(sub.get("spike_threshold") or 10)
         vol_threshold = float(sub.get("vol_threshold") or 20)
         if oi_pct is not None and oi_pct < oi_threshold:

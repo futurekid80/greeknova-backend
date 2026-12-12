@@ -554,6 +554,19 @@ async def lifespan(app: FastAPI):
     from datetime import datetime as _warm_dt, timedelta as _warm_td
     scheduler.add_job(_run_warm_pages_job, "interval", minutes=4, id="warm_pages", max_instances=1, coalesce=True,
                       next_run_time=_warm_dt.now() + _warm_td(seconds=90))
+    # Dec 12 2026: Strike Stealth ELITE push alerts (opt-in per device) -- own job, reads the saved hits only.
+    def _run_stealth_push_job():
+        try:
+            from utils.market_calendar import is_trading_day
+            from datetime import datetime as _dt
+            import pytz as _pytz
+            _n = _dt.now(_pytz.timezone("Asia/Kolkata"))
+            if is_trading_day(_n.date()) and (9*60+15) <= (_n.hour*60+_n.minute) <= (15*60+40):
+                from services.stealth_push import run_stealth_push_check
+                run_stealth_push_check()
+        except Exception as e:
+            print(f"[StealthPush] job failed: {e}")
+    scheduler.add_job(_run_stealth_push_job, "interval", minutes=2, id="stealth_push", max_instances=1, coalesce=True)
     def _run_push_checks_job():
         try:
             from services.push_checker import run_push_checks
@@ -5301,6 +5314,23 @@ async def push_preferences_post(request: Request):
     # the frontend's toggle would show "muted" while the DB row never
     # actually changed and kept sending real pushes. A real error status
     # lets the caller (usePushPreferences.toggleSignal) tell the two apart.
+    if "error" in result:
+        return JSONResponse(result, status_code=500)
+    return result
+
+@app.get("/push-screens")
+def push_screens_get(endpoint: str):
+    from api.push_notifications import get_screens
+    return get_screens(get_supabase(), endpoint)
+
+@app.post("/push-screens")
+async def push_screens_post(request: Request):
+    from api.push_notifications import save_screens
+    body = await request.json()
+    endpoint = body.get("endpoint")
+    if not endpoint:
+        return JSONResponse({"error": "endpoint required"}, status_code=400)
+    result = save_screens(get_supabase(), endpoint, body)
     if "error" in result:
         return JSONResponse(result, status_code=500)
     return result
