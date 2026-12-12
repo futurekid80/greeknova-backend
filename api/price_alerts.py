@@ -109,6 +109,41 @@ async def create_alert(request: Request):
     return {"status": "created", "alert": (res.data or [row])[0]}
 
 
+_LAST_TEST = {}
+
+
+@router.post("/price-alerts/test")
+async def test_notification(request: Request):
+    """Sends one harmless test notification to the member's own device, so they can see alerts will reach it."""
+    import time as _t
+    email, bad = await _who(request)
+    if bad:
+        return bad
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid request"}, status_code=400)
+    endpoint = str(body.get("endpoint", "")).strip()
+    if not endpoint:
+        return JSONResponse({"error": "Notifications are not switched on for this device. Turn them on in Alerts first."}, status_code=400)
+    if _t.time() - _LAST_TEST.get(email, 0) < 20:
+        return JSONResponse({"error": "Please wait a few seconds before testing again."}, status_code=429)
+    _LAST_TEST[email] = _t.time()
+    try:
+        sb = get_supabase()
+        sub = sb.from_("push_subscriptions").select("*").eq("endpoint", endpoint).limit(1).execute().data
+        if not sub:
+            return JSONResponse({"error": "This device is not registered for notifications. Turn them on in Alerts first."}, status_code=400)
+        from api.push_notifications import _send_one
+        ok = _send_one(sb, sub[0], {"title": "GreekNova test notification", "body": "Price alerts will reach this device.", "url": "/price-alerts",
+                                    "alert": {"symbol": "TEST", "signal": "PRICE_ALERT_TEST", "message": ""}})
+        if not ok:
+            return JSONResponse({"error": "Could not reach this device. Turn notifications off and on again in Alerts."}, status_code=502)
+        return {"ok": True}
+    except Exception:
+        return JSONResponse({"error": "Could not send the test right now."}, status_code=500)
+
+
 @router.delete("/price-alerts/{alert_id}")
 async def delete_alert(alert_id: int, request: Request):
     email, bad = await _who(request)
