@@ -1,8 +1,8 @@
 """Futures OI build alerts (Dec 12 2026, opt-in per device: signal FUT_OI_BUILD, own minimum % per device).
 For every stock/index future, compares today's live futures OI with the previous session's last live reading (same
 source on both sides, so no bias), summing the two nearest expiries present on both days so a roll doesn't distort it.
-When OI is up by a level (3 / 5 / 10 / 15 / 20 / 30 %) one alert goes out, once per level per stock per day, to the devices whose
-minimum is at or below that level. Tagged Long build-up (price up) / Short build-up (price down). Reads saved data only;
+When OI has moved by a level (3 / 5 / 10 / 15 / 20 / 30 %) one alert goes out, once per level per stock per day, to the devices whose
+minimum is at or below that level. Tagged by the four quadrants: Long build-up / Short build-up (OI up), Short covering / Long unwinding (OI down). Reads saved data only;
 the 5-minute capture and Stealth jobs are untouched. Newly listed F&O stocks are left out for their first month."""
 from datetime import datetime, timezone, timedelta
 
@@ -84,14 +84,16 @@ def run_fut_oi_check(sb=None):
             if b <= 0:
                 continue
             pct = (c / b - 1) * 100
-            crossed = [L for L in LEVELS if pct >= L]
+            up = pct >= 0
+            crossed = [L for L in LEVELS if abs(pct) >= L]
             if not crossed:
                 continue
             top = crossed[-1]
-            if f"futoi|{day}|{sym}|{top}" in sent:
+            tag = "U" if up else "D"
+            if f"futoi|{day}|{sym}|{tag}{top}" in sent:
                 continue
             for L in crossed:   # mark every level up to the top, so a jump from 2% to 12% sends one alert, not three
-                k = f"futoi|{day}|{sym}|{L}"
+                k = f"futoi|{day}|{sym}|{tag}{L}"
                 if k not in sent:
                     try:
                         sb.from_("stealth_push_sent").insert({"event_key": k}).execute()
@@ -100,10 +102,17 @@ def run_fut_oi_check(sb=None):
                     sent.add(k)
             px, ppx = cmp.get(sym), _S["prev_px"].get(sym)
             pchg = (px / ppx - 1) * 100 if px and ppx else None
-            label = "" if pchg is None else ("Long build-up" if pchg > 0.2 else "Short build-up" if pchg < -0.2 else "OI build, price flat")
+            if pchg is None:
+                quad, label = None, ""
+            elif abs(pchg) <= 0.2:
+                quad, label = None, "OI up, price flat" if up else "OI down, price flat"
+            elif up:
+                quad, label = ("LB", "Long build-up") if pchg > 0 else ("SB", "Short build-up")
+            else:
+                quad, label = ("SC", "Short covering") if pchg > 0 else ("LU", "Long unwinding")
             broadcast_alert(sb, {"symbol": sym, "signal": "FUT_OI_BUILD", "oiPct": round(pct, 1), "tier": top,
-                                 "ltp": px, "priceChg": pchg, "label": label,
-                                 "message": f"{sym} futures OI up {pct:.1f}% today", "url": "/positional"})
+                                 "ltp": px, "priceChg": pchg, "label": label, "quad": quad,
+                                 "message": f"{sym} futures OI {'up' if up else 'down'} {abs(pct):.1f}% today", "url": "/positional"})
             fired += 1
         if fired:
             print(f"[FutOI] announced {fired}")

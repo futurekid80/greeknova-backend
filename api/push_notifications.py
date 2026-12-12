@@ -266,7 +266,7 @@ def _screen_of(alert: dict):
 
 def get_screens(supabase, endpoint: str) -> dict:
     try:
-        res = supabase.from_("push_subscriptions").select("muted_screens, stealth_enabled, stealth_min_oi_pct, stealth_min_money, fut_oi_min_pct").eq("endpoint", endpoint).limit(1).execute()
+        res = supabase.from_("push_subscriptions").select("muted_screens, stealth_enabled, stealth_min_oi_pct, stealth_min_money, fut_oi_min_pct, fut_oi_quadrants").eq("endpoint", endpoint).limit(1).execute()
         if not res.data:
             return {"error": "Subscription not found"}
         r = res.data[0]
@@ -276,6 +276,7 @@ def get_screens(supabase, endpoint: str) -> dict:
             "stealth_min_oi_pct": float(r.get("stealth_min_oi_pct") or 100),
             "stealth_min_money": float(r["stealth_min_money"]) if r.get("stealth_min_money") is not None else None,
             "fut_oi_min_pct": float(r.get("fut_oi_min_pct") or 5),
+            "fut_oi_quadrants": r.get("fut_oi_quadrants") if r.get("fut_oi_quadrants") is not None else ["LB", "SB", "LU", "SC"],
         }
     except Exception as e:
         print(f"[Push] Get screens failed: {e}")
@@ -304,6 +305,8 @@ def save_screens(supabase, endpoint: str, body: dict) -> dict:
             update["fut_oi_min_pct"] = min(max(float(body["fut_oi_min_pct"]), 1), 100)
         except Exception:
             pass
+    if "fut_oi_quadrants" in body:
+        update["fut_oi_quadrants"] = [x for x in (body.get("fut_oi_quadrants") or []) if x in ("LB", "SB", "LU", "SC")]
     if not update:
         return {"status": "nothing to save"}
     try:
@@ -532,6 +535,10 @@ def broadcast_alert(supabase, alert: dict):
                 continue
             if float(alert.get("tier") or 0) < float(sub.get("fut_oi_min_pct") or 5):
                 continue
+            _q = alert.get("quad")
+            _want = sub.get("fut_oi_quadrants")
+            if _want is not None and _q is not None and _q not in _want:
+                continue
             _pc = alert.get("priceChg")
             _bits = [str(alert.get("label") or "")] if alert.get("label") else []
             if _pc is not None:
@@ -539,7 +546,7 @@ def broadcast_alert(supabase, alert: dict):
             if alert.get("ltp") is not None:
                 _bits.append(f"LTP ₹{alert.get('ltp'):,.1f}")
             send_jobs.append((sub, {
-                "title": f"Futures OI +{float(oi_pct or 0):.1f}% today — {alert.get('symbol', '')}",
+                "title": f"Futures OI {float(alert.get('oiPct') or 0):+.1f}% today — {alert.get('symbol', '')}",
                 "body": " | ".join(_bits),
                 "url": alert.get("url", "/positional"),
                 "alert": alert,
