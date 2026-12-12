@@ -237,7 +237,7 @@ def compute(supabase, force=False):
     def market_med(e, k):
         return _median([v for v in (_ret(st, e, k) for st in stocks.values()) if v is not None])
 
-    mk = {k: market_med(last, k) for k in (5, 20, 60)}
+    mk = {k: market_med(last, k) for k in (1, 5, 20, 60)}
     mk20_prior = market_med(prior, 20)
 
     by_sector = {}
@@ -255,7 +255,7 @@ def compute(supabase, force=False):
         def sec_med(e, k):
             return _median([v for v in (_ret(stocks[s], e, k) for s in syms) if v is not None])
 
-        r5, r20, r60 = sec_med(last, 5), sec_med(last, 20), sec_med(last, 60)
+        r1, r5, r20, r60 = sec_med(last, 1), sec_med(last, 5), sec_med(last, 20), sec_med(last, 60)
         r20_prior = sec_med(prior, 20)
         if r20 is None or mk[20] is None:
             continue
@@ -293,15 +293,16 @@ def compute(supabase, force=False):
 
         stock_rows = []
         for s, a in zip(syms, ab):
-            x20, x5 = _ret(stocks[s], last, 20), _ret(stocks[s], last, 5)
+            x20, x5, x1 = _ret(stocks[s], last, 20), _ret(stocks[s], last, 5), _ret(stocks[s], last, 1)
             if x20 is None:
                 continue
-            stock_rows.append({"symbol": s, "ret5": round(x5, 1) if x5 is not None else None, "ret20": round(x20, 1),
+            stock_rows.append({"symbol": s, "ret1": round(x1, 1) if x1 is not None else None, "ret5": round(x5, 1) if x5 is not None else None, "ret20": round(x20, 1),
                                "rel20": round(x20 - r20, 1), "above20": a, "oi_state": oi_state.get(s)})
         stock_rows.sort(key=lambda x: -x["rel20"])
 
         sectors.append({
             "sector": sec, "stocks": len(syms), "low_confidence": len(syms) < MIN_STOCKS,
+            "ret1": round(r1, 2) if r1 is not None else None,
             "ret5": round(r5, 2) if r5 is not None else None, "ret20": round(r20, 2),
             "ret60": round(r60, 2) if r60 is not None else None,
             "rs5": rs[5], "rs20": rs[20], "rs60": rs[60], "momentum": mom, "phase": phase,
@@ -414,7 +415,7 @@ def compute(supabase, force=False):
 
     out = {
         "as_of": dates[-1], "history_days": n_days,
-        "market": {"ret5": round(mk[5], 2) if mk[5] is not None else None, "ret20": round(mk[20], 2) if mk[20] is not None else None,
+        "market": {"ret1": round(mk[1], 2) if mk[1] is not None else None, "ret5": round(mk[5], 2) if mk[5] is not None else None, "ret20": round(mk[20], 2) if mk[20] is not None else None,
                    "ret60": round(mk[60], 2) if mk[60] is not None else None},
         "breadth": {"adv": series[-1]["adv"], "dec": series[-1]["dec"], "pct_above20": today_pct,
                     "percentile": pctile, "zone": zone, "history_days": len(valid), "series": series[-60:]},
