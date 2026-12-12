@@ -152,14 +152,18 @@ def _ret(st, e, k):
     return (end / base - 1) * 100.0
 
 
-def _above20(st, e):
-    if e < 19:
+def _above_n(st, e, n):
+    if e < n - 1:
         return None
-    seg = st["lp"][e - 19:e + 1]
-    if sum(1 for v in seg if v is None) > 2:
+    seg = st["lp"][e - n + 1:e + 1]
+    if sum(1 for v in seg if v is None) > max(2, n // 10):
         return None
-    avg = sum(st["idx"][e - 19:e + 1]) / 20.0
+    avg = sum(st["idx"][e - n + 1:e + 1]) / float(n)
     return st["idx"][e] > avg
+
+
+def _above20(st, e):
+    return _above_n(st, e, 20)
 
 
 def _oi_states(rows, dates, members):
@@ -385,7 +389,7 @@ def compute(supabase, force=False):
     series = []
     cum = 0
     for e in range(1, n_days):
-        adv = dec = up20 = tot20 = 0
+        adv = dec = up20 = tot20 = up50 = tot50 = 0
         for st in stocks.values():
             v = st["lp"][e]
             if v is None:
@@ -398,9 +402,14 @@ def compute(supabase, force=False):
             if a is not None:
                 tot20 += 1
                 up20 += 1 if a else 0
+            a50 = _above_n(st, e, 50)
+            if a50 is not None:
+                tot50 += 1
+                up50 += 1 if a50 else 0
         cum += adv - dec
         series.append({"date": dates[e], "adv": adv, "dec": dec, "net": adv - dec, "cum": cum,
-                       "pct_above20": round(up20 / tot20 * 100.0, 1) if tot20 else None})
+                       "pct_above20": round(up20 / tot20 * 100.0, 1) if tot20 else None,
+                       "pct_above50": round(up50 / tot50 * 100.0, 1) if tot50 else None})
     valid = [p["pct_above20"] for p in series if p["pct_above20"] is not None]
     today_pct = series[-1]["pct_above20"] if series else None
     pctile = round(sum(1 for v in valid if v <= today_pct) / len(valid) * 100.0) if (valid and today_pct is not None) else None
