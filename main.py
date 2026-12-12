@@ -566,6 +566,19 @@ async def lifespan(app: FastAPI):
                 run_stealth_push_check()
         except Exception as e:
             print(f"[StealthPush] job failed: {e}")
+    # Dec 12 2026: Day High / Day Low break alerts (opt-in per device) -- own job, reads cmp_prices only.
+    def _run_day_break_job():
+        try:
+            from utils.market_calendar import is_trading_day
+            from datetime import datetime as _dt
+            import pytz as _pytz
+            _n = _dt.now(_pytz.timezone("Asia/Kolkata"))
+            if is_trading_day(_n.date()) and (9*60+15) <= (_n.hour*60+_n.minute) <= (15*60+40):
+                from services.day_break_push import run_day_break_check
+                run_day_break_check()
+        except Exception as e:
+            print(f"[DayBreak] job failed: {e}")
+    scheduler.add_job(_run_day_break_job, "interval", minutes=3, id="day_break_push", max_instances=1, coalesce=True)
     scheduler.add_job(_run_stealth_push_job, "interval", minutes=2, id="stealth_push", max_instances=1, coalesce=True)
     def _run_push_checks_job():
         try:

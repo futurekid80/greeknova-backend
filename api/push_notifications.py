@@ -187,6 +187,7 @@ OPT_IN_SIGNAL_TYPES = [
     "EMA_BULLISH_CROSS", "EMA_BEARISH_CROSS",
     "PDH_CROSS", "PDL_CROSS", "PWH_CROSS", "PWL_CROSS",
     "PCR_CROSSOVER",   # Oct 31 2026 (Pawan): Vol PCR crossing OI PCR on an index
+    "DAY_HIGH_BREAK", "DAY_LOW_BREAK",   # Dec 12 2026: first break of the day's high/low after 9:45, once a day per stock
 ]
 
 # Every signal name that's legal to store in enabled_signals -- used for
@@ -519,7 +520,7 @@ def broadcast_alert(supabase, alert: dict):
                 "alert": alert,
             }))
             continue
-        if screen and screen in (sub.get("muted_screens") or []):
+        if screen and alert.get("signal") not in OPT_IN_SIGNAL_TYPES and screen in (sub.get("muted_screens") or []):
             continue
         oi_threshold = float(sub.get("spike_threshold") or 10)
         vol_threshold = float(sub.get("vol_threshold") or 20)
