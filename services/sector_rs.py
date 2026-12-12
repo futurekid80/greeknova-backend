@@ -385,6 +385,15 @@ def compute(supabase, force=False):
     except Exception as e:
         print(f"[SectorRS] stealth block failed (non-fatal): {e}")
 
+    # Nifty close per date (for the breadth-vs-index chart)
+    nifty = {}
+    for r in rows:
+        if r.get("symbol") == "NIFTY" and r.get("close_price") is not None:
+            try:
+                nifty[r["trade_date"]] = float(r["close_price"])
+            except (TypeError, ValueError):
+                pass
+
     # market breadth series
     series = []
     cum = 0
@@ -409,7 +418,8 @@ def compute(supabase, force=False):
         cum += adv - dec
         series.append({"date": dates[e], "adv": adv, "dec": dec, "net": adv - dec, "cum": cum,
                        "pct_above20": round(up20 / tot20 * 100.0, 1) if tot20 else None,
-                       "pct_above50": round(up50 / tot50 * 100.0, 1) if tot50 else None})
+                       "pct_above50": round(up50 / tot50 * 100.0, 1) if tot50 else None,
+                       "nifty": nifty.get(dates[e])})
     valid = [p["pct_above20"] for p in series if p["pct_above20"] is not None]
     today_pct = series[-1]["pct_above20"] if series else None
     pctile = round(sum(1 for v in valid if v <= today_pct) / len(valid) * 100.0) if (valid and today_pct is not None) else None
