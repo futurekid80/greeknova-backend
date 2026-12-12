@@ -125,6 +125,13 @@ def run_alert_check():
     if not is_market_hours():
         return
 
+    # Dec 12 2026 (Manish: "current ones are noise"): the old fixed Telegram alert checks are OFF by default now.
+    # The owner's Telegram gets the alerts he chooses on the Alerts page instead (see push_notifications telegram
+    # mirror). Digests and system pings are separate and unchanged. Set LEGACY_TELEGRAM_ALERTS=1 to bring these back.
+    import os as _os
+    if _os.getenv("LEGACY_TELEGRAM_ALERTS", "0") != "1":
+        return
+
     print("[ALERTS] Running alert check...")
     _reset_if_new_day()
 

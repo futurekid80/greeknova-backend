@@ -618,6 +618,16 @@ def broadcast_alert(supabase, alert: dict):
     # busy market open (100+ alerts per cycle) took 3-5 minutes just to send,
     # and every alert reached members minutes late. Each send is independent
     # (own subscription, own failure counter), so threads are safe here.
+    # Dec 12 2026: the owner's private Telegram chat can mirror ONE device's choices (set by the admin from the
+    # Alerts page). Only alerts that already passed that device's own filters get here; sent to the owner's chat only.
+    for _sub, _payload in send_jobs:
+        if _sub.get("telegram_mirror"):
+            try:
+                from services.alert_engine import send_telegram
+                send_telegram(f"{_payload.get('title', '')}\n{_payload.get('body', '')}".strip(), markdown=False)
+            except Exception as e:
+                print(f"[Push] telegram mirror failed: {e}")
+
     if send_jobs:
         if len(send_jobs) == 1:
             results = [_send_one(supabase, send_jobs[0][0], send_jobs[0][1])]

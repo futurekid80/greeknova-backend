@@ -5344,6 +5344,51 @@ async def push_preferences_post(request: Request):
         return JSONResponse(result, status_code=500)
     return result
 
+def _is_owner_email(email: str) -> bool:
+    import os as _os
+    return bool(email) and email.strip().lower() == _os.getenv("ADMIN_EMAIL", "megha.jethmalani@gmail.com").strip().lower()
+
+@app.get("/push-telegram")
+async def push_telegram_get(request: Request, endpoint: str = ""):
+    """Owner-only: is this device the one mirrored to the owner's Telegram? Everyone else just gets is_owner false."""
+    from api.price_alerts import _who
+    email, bad = await _who(request)
+    if bad or not _is_owner_email(email):
+        return {"is_owner": False}
+    on = False
+    try:
+        r = get_supabase().from_("push_subscriptions").select("telegram_mirror").eq("endpoint", endpoint).limit(1).execute().data
+        on = bool(r and r[0].get("telegram_mirror"))
+    except Exception:
+        pass
+    return {"is_owner": True, "mirror": on}
+
+@app.post("/push-telegram")
+async def push_telegram_post(request: Request):
+    from api.price_alerts import _who
+    email, bad = await _who(request)
+    if bad:
+        return bad
+    if not _is_owner_email(email):
+        return JSONResponse({"error": "Not available"}, status_code=403)
+    body = await request.json()
+    sb = get_supabase()
+    if body.get("test"):
+        from services.alert_engine import send_telegram
+        ok = send_telegram("GreekNova test: your Telegram will show the alerts you choose on the Alerts page.", markdown=False)
+        return {"ok": bool(ok)} if ok else JSONResponse({"error": "Telegram did not accept the message"}, status_code=502)
+    endpoint = body.get("endpoint")
+    if not endpoint:
+        return JSONResponse({"error": "endpoint required"}, status_code=400)
+    on = bool(body.get("on"))
+    try:
+        if on:   # only one device is ever mirrored
+            sb.from_("push_subscriptions").update({"telegram_mirror": False}).eq("telegram_mirror", True).execute()
+        sb.from_("push_subscriptions").update({"telegram_mirror": on}).eq("endpoint", endpoint).execute()
+        return {"ok": True, "mirror": on}
+    except Exception:
+        return JSONResponse({"error": "Could not save"}, status_code=500)
+
 @app.get("/push-screens")
 def push_screens_get(endpoint: str):
     from api.push_notifications import get_screens
