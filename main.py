@@ -5300,6 +5300,18 @@ def admin_sector_rs(request: Request, refresh: int = 0):
     from services.sector_rs import compute
     return compute(get_supabase(), force=bool(refresh))
 
+@app.get("/sector-rotation")
+def sector_rotation_member(refresh: int = 0):
+    # Dec 12 2026: member version of the sector rotation page (replaces Sector Strength). Member-gated by the access
+    # gate like any other user path. The experimental fields (quiet-build share, early flag, history check) stay admin-only.
+    from services.sector_rs import compute
+    data = compute(get_supabase(), force=False)
+    if not isinstance(data, dict) or data.get("error"):
+        return data
+    out = {k: v for k, v in data.items() if k not in ("history_check", "note")}
+    out["sectors"] = [{k: v for k, v in s.items() if k not in ("stealth", "early")} for s in data.get("sectors", [])]
+    return out
+
 @app.post("/waitlist-join")
 async def waitlist_join(request: Request):
     body = await request.json()
