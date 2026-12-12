@@ -579,6 +579,19 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             print(f"[DayBreak] job failed: {e}")
     scheduler.add_job(_run_day_break_job, "interval", minutes=3, id="day_break_push", max_instances=1, coalesce=True)
+    # Dec 12 2026: futures OI build alerts (opt-in per device) -- own job, reads saved snapshots only.
+    def _run_fut_oi_job():
+        try:
+            from utils.market_calendar import is_trading_day
+            from datetime import datetime as _dt
+            import pytz as _pytz
+            _n = _dt.now(_pytz.timezone("Asia/Kolkata"))
+            if is_trading_day(_n.date()) and (9*60+20) <= (_n.hour*60+_n.minute) <= (15*60+40):
+                from services.fut_oi_push import run_fut_oi_check
+                run_fut_oi_check()
+        except Exception as e:
+            print(f"[FutOI] job failed: {e}")
+    scheduler.add_job(_run_fut_oi_job, "interval", minutes=3, id="fut_oi_push", max_instances=1, coalesce=True)
     scheduler.add_job(_run_stealth_push_job, "interval", minutes=2, id="stealth_push", max_instances=1, coalesce=True)
     def _run_push_checks_job():
         try:

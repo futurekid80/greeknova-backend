@@ -187,6 +187,7 @@ OPT_IN_SIGNAL_TYPES = [
     "EMA_BULLISH_CROSS", "EMA_BEARISH_CROSS",
     "PDH_CROSS", "PDL_CROSS", "PWH_CROSS", "PWL_CROSS",
     "PCR_CROSSOVER",   # Oct 31 2026 (Pawan): Vol PCR crossing OI PCR on an index
+    "FUT_OI_BUILD",   # Dec 12 2026: futures OI up X% on the day (per-device minimum), once per level per stock per day
     "DAY_HIGH_BREAK", "DAY_LOW_BREAK",   # Dec 12 2026: first break of the day's high/low after 9:45, once a day per stock
 ]
 
@@ -265,7 +266,7 @@ def _screen_of(alert: dict):
 
 def get_screens(supabase, endpoint: str) -> dict:
     try:
-        res = supabase.from_("push_subscriptions").select("muted_screens, stealth_enabled, stealth_min_oi_pct, stealth_min_money").eq("endpoint", endpoint).limit(1).execute()
+        res = supabase.from_("push_subscriptions").select("muted_screens, stealth_enabled, stealth_min_oi_pct, stealth_min_money, fut_oi_min_pct").eq("endpoint", endpoint).limit(1).execute()
         if not res.data:
             return {"error": "Subscription not found"}
         r = res.data[0]
@@ -274,6 +275,7 @@ def get_screens(supabase, endpoint: str) -> dict:
             "stealth_enabled": bool(r.get("stealth_enabled")),
             "stealth_min_oi_pct": float(r.get("stealth_min_oi_pct") or 100),
             "stealth_min_money": float(r["stealth_min_money"]) if r.get("stealth_min_money") is not None else None,
+            "fut_oi_min_pct": float(r.get("fut_oi_min_pct") or 5),
         }
     except Exception as e:
         print(f"[Push] Get screens failed: {e}")
@@ -297,6 +299,11 @@ def save_screens(supabase, endpoint: str, body: dict) -> dict:
             update["stealth_min_money"] = None if m in (None, "", 0) else min(max(float(m), 0), 1e11)
         except Exception:
             update["stealth_min_money"] = None
+    if body.get("fut_oi_min_pct") is not None:
+        try:
+            update["fut_oi_min_pct"] = min(max(float(body["fut_oi_min_pct"]), 1), 100)
+        except Exception:
+            pass
     if not update:
         return {"status": "nothing to save"}
     try:
@@ -436,7 +443,7 @@ def broadcast_alert(supabase, alert: dict):
         if spot is not None:
             alert["spot"] = spot
     try:
-        if alert.get("signal") == "STEALTH_ELITE":
+        if alert.get("signal") in ("STEALTH_ELITE", "FUT_OI_BUILD"):
             raise RuntimeError("stealth alerts are push-only (not in the shared alert feed)")
         supabase.from_("alert_log").insert({
             "spot":         spot,
@@ -455,7 +462,7 @@ def broadcast_alert(supabase, alert: dict):
             "strikes_away": alert_strikes_away,
         }).execute()
     except Exception as e:
-        if alert.get("signal") != "STEALTH_ELITE":
+        if alert.get("signal") not in ("STEALTH_ELITE", "FUT_OI_BUILD"):
             print(f"[Push] alert_log persist failed: {e}")
 
     # Oct 31 2026 (Pawan/Vinod, alert noise): Friday's log showed 42% of
@@ -517,6 +524,24 @@ def broadcast_alert(supabase, alert: dict):
                 "title": f"{_signal_label}{' · ' + _act if _act else ''} — {alert.get('symbol', '')}{_strike_part}",
                 "body": " | ".join(_stats),
                 "url": alert.get("url", "/strike-stealth"),
+                "alert": alert,
+            }))
+            continue
+        if alert.get("signal") == "FUT_OI_BUILD":
+            if "FUT_OI_BUILD" not in (sub.get("enabled_signals") or []):
+                continue
+            if float(alert.get("tier") or 0) < float(sub.get("fut_oi_min_pct") or 5):
+                continue
+            _pc = alert.get("priceChg")
+            _bits = [str(alert.get("label") or "")] if alert.get("label") else []
+            if _pc is not None:
+                _bits.append(f"Price {float(_pc):+.1f}%")
+            if alert.get("ltp") is not None:
+                _bits.append(f"LTP ₹{alert.get('ltp'):,.1f}")
+            send_jobs.append((sub, {
+                "title": f"Futures OI +{float(oi_pct or 0):.1f}% today — {alert.get('symbol', '')}",
+                "body": " | ".join(_bits),
+                "url": alert.get("url", "/positional"),
                 "alert": alert,
             }))
             continue
