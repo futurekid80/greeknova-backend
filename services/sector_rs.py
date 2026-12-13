@@ -219,9 +219,32 @@ def _fwd(stocks, syms, e, h):
     return sum(vals) / len(vals) if len(vals) >= 3 else None
 
 
-def compute(supabase, force=False):
-    if not force and _cache["data"] and time.time() - _cache["t"] < CACHE_SECONDS:
-        return _cache["data"]
+NIFTY50 = {
+    "HDFCBANK", "ICICIBANK", "RELIANCE", "BHARTIARTL", "LT", "SBIN", "INFY", "AXISBANK", "KOTAKBANK", "M&M", "BAJFINANCE",
+    "ITC", "ETERNAL", "TCS", "SUNPHARMA", "TITAN", "HINDUNILVR", "MARUTI", "BSE", "NTPC", "ULTRACEMCO", "HCLTECH", "BEL",
+    "ADANIPORTS", "TATASTEEL", "HINDALCO", "SHRIRAMFIN", "JSWSTEEL", "INDIGO", "POWERGRID", "GRASIM", "TECHM", "BAJAJ-AUTO",
+    "ASIANPAINT", "EICHERMOT", "TRENT", "BAJAJFINSV", "NESTLEIND", "COALINDIA", "APOLLOHOSP", "ADANIENT", "ONGC", "SBILIFE",
+    "DRREDDY", "CIPLA", "MAXHEALTH", "JIOFIN", "TATACONSUM", "HDFCLIFE", "TMPV",
+}   # Nifty 50 members as of 4 Dec 2026 (same list as the frontend heatmap); refresh about monthly
+NIFTY_MIN_STOCKS = 2   # in the Nifty 50 view sectors are small, so a sector needs only 2 stocks to be shown
+
+_cache_u = {}
+
+
+def compute(supabase, force=False, universe="all"):
+    """universe: 'all' = every F&O stock, 'nifty50' = only the Nifty 50 members (sectors, market median and breadth all use that set)."""
+    universe = "nifty50" if universe == "nifty50" else "all"
+    hit = _cache_u.get(universe)
+    if not force and hit and time.time() - hit[0] < CACHE_SECONDS:
+        return hit[1]
+    out = _compute_impl(supabase, universe)
+    if isinstance(out, dict) and not out.get("error"):
+        _cache_u[universe] = (time.time(), out)
+    return out
+
+
+def _compute_impl(supabase, universe="all"):
+    MIN_STOCKS = NIFTY_MIN_STOCKS if universe == "nifty50" else globals()["MIN_STOCKS"]
 
     rows = _fetch(supabase)
     excluded = set()
@@ -231,6 +254,8 @@ def compute(supabase, force=False):
     except Exception as e:
         print(f"[SectorRS] corp action check failed (non-fatal): {e}")
     dates, stocks = _build_prices(rows, excluded)
+    if universe == "nifty50":
+        stocks = {k: v for k, v in stocks.items() if k in NIFTY50}
     n_days = len(dates)
     if n_days < 30:
         return {"error": "Not enough history yet", "dates": n_days}
@@ -442,5 +467,5 @@ def compute(supabase, force=False):
         "note": "Relative strength is the sector's typical (median) stock minus the typical stock of the whole F&O universe. "
                 "History is a few months, so extremes are 'versus the last few months', not a market-cycle claim.",
     }
-    _cache["t"], _cache["data"] = time.time(), out
+    out["universe"] = universe
     return out

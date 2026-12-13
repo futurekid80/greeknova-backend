@@ -5292,20 +5292,20 @@ def admin_sector_intel(request: Request, refresh: int = 0):
     return compute(get_supabase(), force=bool(refresh))
 
 @app.get("/admin/sector-rs")
-def admin_sector_rs(request: Request, refresh: int = 0):
+def admin_sector_rs(request: Request, refresh: int = 0, universe: str = "all"):
     # Dec 5 2026 experiment: price-first sector rotation (relative strength, participation, momentum) + market breadth.
     from services.admin_members import verify_admin
     if not verify_admin(request.headers.get("authorization", "")):
         return JSONResponse({"error": "Not authorized"}, status_code=403)
     from services.sector_rs import compute
-    return compute(get_supabase(), force=bool(refresh))
+    return compute(get_supabase(), force=bool(refresh), universe=universe)
 
 @app.get("/sector-rotation")
-def sector_rotation_member(refresh: int = 0):
+def sector_rotation_member(refresh: int = 0, universe: str = "all"):
     # Dec 12 2026: member version of the sector rotation page (replaces Sector Strength). Member-gated by the access
     # gate like any other user path. The experimental fields (quiet-build share, early flag, history check) stay admin-only.
     from services.sector_rs import compute
-    data = compute(get_supabase(), force=False)
+    data = compute(get_supabase(), force=False, universe=universe)
     if not isinstance(data, dict) or data.get("error"):
         return data
     out = {k: v for k, v in data.items() if k not in ("history_check", "note")}
