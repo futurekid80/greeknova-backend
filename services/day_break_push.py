@@ -32,8 +32,10 @@ def run_day_break_check(sb=None):
         if _STATE["day"] != day:
             _STATE.update({"day": day, "hi": {}, "lo": {}, "last_ts": None})
         # nobody opted in -> nothing to do
-        on = sb.from_("push_subscriptions").select("endpoint").eq("enabled", True).contains("enabled_signals", ["DAY_HIGH_BREAK"]).limit(1).execute().data
-        on2 = sb.from_("push_subscriptions").select("endpoint").eq("enabled", True).contains("enabled_signals", ["DAY_LOW_BREAK"]).limit(1).execute().data
+        # Dec 16 2026: enabled_signals is jsonb; the old .contains([...]) filter was rejected by the database and this job failed every 3 minutes.
+        _subs = sb.from_("push_subscriptions").select("enabled_signals").eq("enabled", True).limit(2000).execute().data or []
+        on = any("DAY_HIGH_BREAK" in (r.get("enabled_signals") or []) for r in _subs)
+        on2 = any("DAY_LOW_BREAK" in (r.get("enabled_signals") or []) for r in _subs)
         if not on and not on2:
             return 0
         day_start_utc = (datetime.strptime(day, "%Y-%m-%d") - timedelta(minutes=330)).replace(tzinfo=timezone.utc)

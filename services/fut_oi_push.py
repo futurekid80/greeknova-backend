@@ -42,7 +42,10 @@ def run_fut_oi_check(sb=None):
         day = now_ist.date().isoformat()
         if _S["day"] != day:
             _S.update({"day": day, "base": None, "prev_px": None})
-        if not sb.from_("push_subscriptions").select("endpoint").eq("enabled", True).contains("enabled_signals", ["FUT_OI_BUILD"]).limit(1).execute().data:
+        # Dec 16 2026: enabled_signals is a jsonb column, so the old .contains([...]) filter sent an array literal the database rejected
+        # ("Token FUT_OI_BUILD is invalid") and this job failed silently every 3 minutes. Check the saved lists here instead.
+        _subs = sb.from_("push_subscriptions").select("enabled_signals").eq("enabled", True).limit(2000).execute().data or []
+        if not any("FUT_OI_BUILD" in (r.get("enabled_signals") or []) for r in _subs):
             return 0
         day_start_utc = (datetime.strptime(day, "%Y-%m-%d") - timedelta(minutes=330)).replace(tzinfo=timezone.utc)
         if _S["base"] is None:
