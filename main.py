@@ -990,6 +990,13 @@ async def lifespan(app: FastAPI):
             _w = run_bars_final_today(_gs6())
             if _w:
                 _record_job_status(_gs6(), "bars_final", "success", detail=_w)
+                # Dec 19 2026: official close is in; fix the summary + next-day CPR for stocks whose 15:36 price was off
+                try:
+                    from services.official_close_sync import sync_official_close
+                    _sr = sync_official_close(_gs6(), _w)
+                    print(f"[official_close_sync] {_sr}")
+                except Exception as _e7:
+                    print(f"[official_close_sync] failed: {_e7}")
         except Exception as e:
             print(f"[bars_final] nightly job failed: {e}")
     # NSE's cash file is out by evening; two tries so a late file is still picked up.
