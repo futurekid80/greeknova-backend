@@ -54,7 +54,7 @@ def _fetch_and_compute(supabase) -> dict:
     """
     global _cache, _cache_time
     today = date_type.today()
-    cutoff = (today - timedelta(days=60)).isoformat()  # ~40 trading days --
+    cutoff = (today - timedelta(days=66)).isoformat()  # Dec 21 2026: 66 so the whole previous calendar month is always inside the window  # ~40 trading days --
                                                          # a decent EMA21
                                                          # convergence margin,
                                                          # while keeping this
@@ -108,9 +108,17 @@ def _fetch_and_compute(supabase) -> dict:
         pwh = max((float(b["high"]) for b in prev_week_bars), default=None)
         pwl = min((float(b["low"]) for b in prev_week_bars), default=None)
 
+        # Dec 21 2026: previous calendar month's high/low
+        prev_month_end = today.replace(day=1) - timedelta(days=1)
+        pm_key = (prev_month_end.year, prev_month_end.month)
+        pm_bars = [b for b in bars
+                   if (int(b["trade_date"][:4]), int(b["trade_date"][5:7])) == pm_key]
+        pmh = max((float(b["high"]) for b in pm_bars), default=None)
+        pml = min((float(b["low"]) for b in pm_bars), default=None)
+
         result[sym] = {
             "ema9": ema9, "ema21": ema21, "ema_bullish": ema_bullish,
-            "pdh": pdh, "pdl": pdl, "pwh": pwh, "pwl": pwl,
+            "pdh": pdh, "pdl": pdl, "pwh": pwh, "pwl": pwl, "pmh": pmh, "pml": pml,
         }
 
     _cache = result

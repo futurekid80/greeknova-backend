@@ -443,6 +443,26 @@ def _check_technical_levels(supabase):
                 })
             prev["below_pwl"] = below_pwl
 
+        pmh, pml = lv.get("pmh"), lv.get("pml")
+        if pmh:
+            above_pmh = cmp > pmh
+            if prev.get("above_pmh") is False and above_pmh:
+                broadcast_alert(supabase, {
+                    "signal": "PMH_CROSS", "symbol": sym,
+                    "message": f"{sym} crossed above previous month high (₹{pmh:,.1f})",
+                    "ltp": cmp, "url": "/jungle",
+                })
+            prev["above_pmh"] = above_pmh
+        if pml:
+            below_pml = cmp < pml
+            if prev.get("below_pml") is False and below_pml:
+                broadcast_alert(supabase, {
+                    "signal": "PML_CROSS", "symbol": sym,
+                    "message": f"{sym} crossed below previous month low (₹{pml:,.1f})",
+                    "ltp": cmp, "url": "/jungle",
+                })
+            prev["below_pml"] = below_pml
+
         _tech_state[sym] = prev
 
 

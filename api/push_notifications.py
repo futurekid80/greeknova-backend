@@ -186,6 +186,7 @@ ALL_SIGNAL_TYPES = [
 OPT_IN_SIGNAL_TYPES = [
     "EMA_BULLISH_CROSS", "EMA_BEARISH_CROSS",
     "PDH_CROSS", "PDL_CROSS", "PWH_CROSS", "PWL_CROSS",
+    "PMH_CROSS", "PML_CROSS",   # Dec 21 2026: previous month high/low
     "PCR_CROSSOVER",   # Oct 31 2026 (Pawan): Vol PCR crossing OI PCR on an index
     "FUT_OI_BUILD",   # Dec 12 2026: futures OI up X% on the day (per-device minimum), once per level per stock per day
     "DAY_HIGH_BREAK", "DAY_LOW_BREAK",   # Dec 12 2026: first break of the day's high/low after 9:45, once a day per stock
