@@ -262,6 +262,8 @@ def _compute_impl(supabase, universe="all"):
 
     by_sector = {}
     for sym, st in stocks.items():
+        if all(c is None for c in st["cl"][-3:]):
+            continue   # Dec 22 2026: left F&O (no close in the last 3 sessions), so it is not one of the sector's stocks now
         by_sector.setdefault(st["sec"], []).append(sym)
 
     try:
