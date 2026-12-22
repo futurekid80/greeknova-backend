@@ -17,7 +17,7 @@ from api.iv_analysis import SYMBOLS
 
 IST = pytz.timezone("Asia/Kolkata")
 
-def compute_daily_summary(supabase, trade_date: str = None) -> dict:
+def compute_daily_summary(supabase, trade_date: str = None, force: bool = False) -> dict:
     try:
         if not trade_date:
             # Find last trading weekday
@@ -27,6 +27,22 @@ def compute_daily_summary(supabase, trade_date: str = None) -> dict:
                     break
                 d -= timedelta(days=1)
             trade_date = d.isoformat()
+
+        # Dec 22 2026: this builds a PROVISIONAL day from our own 5-minute readings. Once a day is over or NSE's final
+        # figures are in, rebuilding would throw the corrected OI, close and % change away, so it is refused.
+        if not force:
+            _today = datetime.now(IST).date().isoformat()
+            _final = ""
+            try:
+                _j = supabase.from_("job_status").select("detail").eq("job_name", "fut_oi_final").limit(1).execute().data or []
+                _final = (_j[0].get("detail") or "")[:10] if _j else ""
+            except Exception as e:
+                print(f"[DAILY_OI_SUMMARY] final-data marker unreadable: {e}")
+            if trade_date < _today or _final >= trade_date:
+                _have = supabase.from_("daily_oi_summary").select("symbol").eq("trade_date", trade_date).limit(1).execute().data
+                if _have:
+                    print(f"[DAILY_OI_SUMMARY] REFUSED rebuild of {trade_date}: day is over or final NSE data is in")
+                    return {"skipped": f"{trade_date} already holds final data", "rows_written": 0}
 
         print(f"[DAILY_OI_SUMMARY] Computing for {trade_date}")
 

@@ -13,9 +13,8 @@ Design notes:
   * A "member" = email present in beta_users. Sign-in = Supabase access token
     sent as  Authorization: Bearer <token>.
   * Public paths (landing page data, market status, waitlist) are never gated.
-  * System/admin paths (capture, backfill, cron-style triggers) are NOT gated
-    here (something may call them without a user login). They are counted so
-    they can be protected separately with a shared secret.
+  * System/admin paths (capture, backfill, cron-style triggers) need the owner's
+    sign-in or the x-gate-key header (Dec 22 2026). ADMIN_GATE=off opens them.
   * If Supabase cannot be reached to verify a token, the request is allowed
     (fail open) and counted as verify_error - a Supabase blip must not lock
     every member out.
@@ -80,6 +79,10 @@ SYSTEM_PREFIXES = (
     "/radar-cache-clear", "/debug-", "/push-check-now",
 )
 
+# Railway's two weekly archive crons (plain wget, no key). Both only ever move data older than 7 days and do nothing
+# when there is none, so they stay reachable. Everything else in SYSTEM_PREFIXES needs the owner.
+SYSTEM_OPEN = {"/run-archive-watchdog", "/archive-snapshots-now"}
+
 _TOKEN_TTL = 300        # seconds a verified token is trusted from cache
 _NEG_TTL = 30           # seconds a failed token is remembered
 _MEMBER_TTL = 60        # seconds the beta_users list is cached
@@ -102,8 +105,10 @@ def _mode() -> str:
 
 
 def _admin_mode() -> str:
-    m = os.getenv("ADMIN_GATE", "log").strip().lower()
-    return m if m in ("off", "log", "enforce") else "log"
+    # Dec 22 2026: enforce is now the default. Internet scanners read /openapi.json and opened every maintenance URL;
+    # /daily-oi-summary/compute then overwrote Friday's corrected NSE data.
+    m = os.getenv("ADMIN_GATE", "enforce").strip().lower()
+    return "off" if m == "off" else "enforce"
 
 
 _sys_recent = deque(maxlen=100)
@@ -366,7 +371,13 @@ async def _gate(request: Request, call_next):
         import hmac
         admin_key = os.getenv("GATE_STATS_KEY", "")
         sent = request.headers.get("x-gate-key", "")
-        ok = bool(admin_key) and hmac.compare_digest(sent, admin_key)
+        ok = path in SYSTEM_OPEN or (bool(admin_key) and hmac.compare_digest(sent, admin_key))
+        if not ok:
+            # the owner, signed in on app.greeknova.com
+            a = request.headers.get("authorization", "")
+            if a.lower().startswith("bearer "):
+                mail, _err = await run_in_threadpool(_verify_token, a[7:].strip())
+                ok = bool(mail) and mail == os.getenv("ADMIN_EMAIL", "megha.jethmalani@gmail.com").strip().lower()
         if ok:
             _record("system_ok", path, False)
         else:

@@ -171,6 +171,20 @@ def _check_official_prices(sb, today):
     return OK, f"all {n} stocks match NSE's official close and % change"
 
 
+def _check_oi_audit(sb, today):
+    """Futures OI AND its % change, stock by stock, against NSE's final F&O file."""
+    from services.oi_audit import audit_oi
+    a = audit_oi(sb, today.isoformat())
+    if a.get("error"):
+        return WARN, "NSE F&O file not available, futures OI could not be verified"
+    off = max(a["oi_off"], a["pct_off"]) + a["missing"]
+    if a["compared"] < 150:
+        return FAIL, f"{today:%d %b}: only {a['compared']} stocks could be compared with NSE's futures OI"
+    if off:
+        return (FAIL if off > 3 else WARN), f"{today:%d %b}: futures OI differs from NSE for {off} of {a['compared']} stocks: " + ", ".join(a["largest"])
+    return OK, f"{today:%d %b}: futures OI and % change match NSE for all {a['compared']} stocks"
+
+
 def _check_bars_final(sb, today):
     r = sb.from_("job_status").select("detail").eq("job_name", "bars_final").limit(1).execute().data or []
     got = (r[0].get("detail") or "")[:10] if r else ""
@@ -197,7 +211,7 @@ def _check_snapshot_close(sb, today):
     return OK, f"last live snapshot {ts:%H:%M} IST"
 
 
-EVENING = [("final_oi_written", _check_final_oi_written), ("oi_matches_nse", _check_oi_matches_nse),
+EVENING = [("final_oi_written", _check_final_oi_written), ("oi_matches_nse", _check_oi_matches_nse), ("oi_audit", _check_oi_audit),
            ("summary_rows", _check_summary_rows), ("symbol_gaps", _check_symbol_gaps), ("sectors", _check_sectors), ("bars", _check_bars), ("official_prices", _check_official_prices), ("bars_final", _check_bars_final),
            ("pcr_daily", _check_pcr_daily), ("snapshot_close", _check_snapshot_close)]
 
@@ -213,6 +227,11 @@ def _check_heal_job(sb, today):
     if r[0]["status"] != "success":
         return FAIL, f"spot_bars_heal: {r[0].get('detail')}"
     return OK, r[0].get("detail") or "ran"
+
+
+def _check_oi_audit_prev(sb, today):
+    from utils.market_calendar import get_prev_trading_day
+    return _check_oi_audit(sb, get_prev_trading_day(today))
 
 
 def _check_official_prices_prev(sb, today):
@@ -252,7 +271,7 @@ def _check_pcr_live(sb, today):
     return (OK if age <= 25 else FAIL), f"latest PCR point {age:.0f} min ago"
 
 
-MORNING = [("heal_job", _check_heal_job), ("official_prices", _check_official_prices_prev), ("kite_session", _check_kite_session)]
+MORNING = [("heal_job", _check_heal_job), ("official_prices", _check_official_prices_prev), ("oi_audit", _check_oi_audit_prev), ("kite_session", _check_kite_session)]
 LIVE = [("live_snapshots", _check_live_snapshots), ("pcr_live", _check_pcr_live)]
 
 
