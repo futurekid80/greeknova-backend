@@ -30,14 +30,6 @@ MAX_DAILY_MOVE = 25.0            # a single-day move beyond this is treated as b
 MOM_BAND = 0.3                   # RS change (in % points) smaller than this counts as flat, not improving/fading
 RANK_LOOKBACK = 5
 
-# Sectors that were listed twice in the first experiment (same move shown twice) or are too small to stand alone.
-MERGE = {
-    "Financial Services": "BFSI",
-    "Auto Ancillary": "Auto",
-    "Healthcare": "Pharma & Healthcare",
-    "Pharma": "Pharma & Healthcare",
-}
-
 # Quiet build-up (stealth) read: a stock whose futures OI rose clearly over the last 5 sessions while its price stayed
 # within a narrow band. Same idea as the Stealth tiers on the member pages, measured per sector as a share of its stocks.
 STEALTH_OI = 4.0        # OI change over 5 sessions, % (near + next month combined), at least this much UP
@@ -50,27 +42,26 @@ _cache = {"t": 0.0, "data": None}
 CACHE_SECONDS = 900
 
 
-# Dec 5 2026: BFSI (52 stocks) mixed banks, lenders, insurers and brokers, so its median described nobody. Split for this
-# page only (the sector filters on the member pages still use the plain sector map).
-BFSI_SPLIT = {}
-for _sym in ("AXISBANK", "HDFCBANK", "ICICIBANK", "KOTAKBANK", "INDUSINDBK", "FEDERALBNK", "IDFCFIRSTB", "AUBANK", "BANDHANBNK", "RBLBANK", "YESBANK"):
-    BFSI_SPLIT[_sym] = "Private Banks"
-for _sym in ("SBIN", "BANKBARODA", "PNB", "CANBK", "UNIONBANK", "INDIANB", "BANKINDIA", "MAHABANK"):
-    BFSI_SPLIT[_sym] = "PSU Banks"
-for _sym in ("BAJFINANCE", "BAJAJFINSV", "CHOLAFIN", "SHRIRAMFIN", "LTF", "ABCAPITAL", "MUTHOOTFIN", "MANAPPURAM", "LICHSGFIN",
-             "PNBHOUSING", "SBICARD", "JIOFIN", "PFC", "RECLTD", "IRFC", "IREDA"):
-    BFSI_SPLIT[_sym] = "NBFC & Lenders"
-for _sym in ("HDFCLIFE", "SBILIFE", "ICICIPRULI", "ICICIGI", "LICI", "MFSL"):
-    BFSI_SPLIT[_sym] = "Insurance"
-for _sym in ("HDFCAMC", "NAM-INDIA", "360ONE", "MOTILALOFS", "ANGELONE", "BSE", "CAMS", "CDSL", "KFINTECH", "MCX", "IEX"):
-    BFSI_SPLIT[_sym] = "Capital Markets"
+# Two NSE sectors are too mixed for one median, so this page splits them along NSE's own index lists (22 Dec 2026):
+# Nifty Private Bank, Nifty PSU Bank, Nifty Insurance, Nifty Capital Markets, Nifty India Defence. Banks too small for
+# the Private Bank index sit with it; whatever is left of Financial Services is lenders, holding companies and fintech.
+SPLIT = {}
+for _name, _syms in {
+    "Private Banks": "AXISBANK BANDHANBNK FEDERALBNK HDFCBANK ICICIBANK IDFCFIRSTB INDUSINDBK KOTAKBANK RBLBANK YESBANK AUBANK CUB KARURVYSYA UJJIVANSFB",
+    "PSU Banks": "BANKBARODA BANKINDIA MAHABANK CANBK INDIANB PNB SBIN UNIONBANK",
+    "Insurance": "HDFCLIFE ICICILIFE ICICIGI LICI MFSL SBILIFE",
+    "Capital Markets": "360ONE ANANDRATHI ANGELONE BSE CDSL CAMS HDFCAMC IEX KFINTECH MOTILALOFS MCX NAM-INDIA",
+    "Defence": "BDL BEL COCHINSHIP DATAPATTNS HAL MAZDOCK",
+}.items():
+    for _sym in _syms.split():
+        SPLIT[_sym] = _name
 
 
 def _sector_of(sym):
-    if sym in BFSI_SPLIT:
-        return BFSI_SPLIT[sym]
+    if sym in SPLIT:
+        return SPLIT[sym]
     s = SYMBOL_SECTOR.get(sym)
-    return MERGE.get(s, s) if s else None
+    return "NBFC & Fintech" if s == "Financial Services" else s
 
 
 def _fetch(supabase):

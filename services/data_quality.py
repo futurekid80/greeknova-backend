@@ -128,6 +128,17 @@ def _check_symbol_gaps(sb, today):
     return OK, "no symbol has missing days in the last 6 sessions"
 
 
+def _check_sectors(sb, today):
+    """Every F&O stock needs an NSE sector in services/sector_map.py, else it is missing from every sector view."""
+    from services.sector_map import SYMBOL_SECTOR
+    idx = {"NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "SENSEX", "BANKEX", "NIFTYNXT50"}
+    cur = {r["symbol"] for r in _rows(sb, "daily_oi_summary", "symbol", {"trade_date": today.isoformat()})} - idx
+    miss = sorted(s for s in cur if s not in SYMBOL_SECTOR)
+    if miss:
+        return WARN, f"{len(miss)} F&O stocks have no sector (look them up in the NSE list): {miss[:10]}"
+    return OK, f"all {len(cur)} F&O stocks have a sector"
+
+
 def _check_bars(sb, today):
     prev = _trading_days_back(1, today)[0]
     bars = _rows(sb, "spot_daily_bars", "symbol,close", {"trade_date": today.isoformat()})
@@ -173,7 +184,7 @@ def _check_snapshot_close(sb, today):
 
 
 EVENING = [("final_oi_written", _check_final_oi_written), ("oi_matches_nse", _check_oi_matches_nse),
-           ("summary_rows", _check_summary_rows), ("symbol_gaps", _check_symbol_gaps), ("bars", _check_bars), ("bars_final", _check_bars_final),
+           ("summary_rows", _check_summary_rows), ("symbol_gaps", _check_symbol_gaps), ("sectors", _check_sectors), ("bars", _check_bars), ("bars_final", _check_bars_final),
            ("pcr_daily", _check_pcr_daily), ("snapshot_close", _check_snapshot_close)]
 
 

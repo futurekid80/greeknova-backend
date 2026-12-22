@@ -1,32 +1,32 @@
-"""Sector groupings used for the nightly sector snapshot. Mirrors SECTOR_MAP in the frontend (app/page.tsx);
-keep the two in step when the F&O universe changes."""
+"""Sector of every F&O stock, exactly as NSE classifies it (Dec 22 2026).
+
+Source: the "Industry" column of NSE Indices' own list (niftyindices.com, ind_nifty500list.csv /
+ind_niftytotalmarket_list.csv, file dated 22 Dec 2026). Only these labels are shortened for display:
+Auto = Automobile and Auto Components, FMCG = Fast Moving Consumer Goods, IT = Information Technology,
+Oil, Gas & Fuels = Oil Gas & Consumable Fuels, Telecom = Telecommunication.
+Do NOT place a stock by judgement: look it up in that file. The nightly data check warns when an F&O stock is missing here.
+The frontend copy is lib/sectors.ts; keep the two in step.
+"""
 
 SECTOR_MAP = {
-    'Auto': ['ASHOKLEY', 'ATHERENERG', 'BAJAJ-AUTO', 'EICHERMOT', 'FORCEMOT', 'HEROMOTOCO', 'HYUNDAI', 'M&M', 'MARUTI', 'TMPV', 'TVSMOTOR'],
-    'Auto Ancillary': ['BHARATFORG', 'BOSCHLTD', 'MOTHERSON', 'SONACOMS', 'UNOMINDA'],
-    'Aviation': ['INDIGO'],
-    'BFSI': ['360ONE', 'ABCAPITAL', 'ANGELONE', 'AUBANK', 'AXISBANK', 'BAJAJFINSV', 'BAJFINANCE', 'BANDHANBNK', 'BANKBARODA', 'BANKINDIA', 'CANBK', 'CHOLAFIN', 'FEDERALBNK', 'HDFCAMC', 'HDFCBANK', 'HDFCLIFE', 'ICICIBANK', 'ICICIGI', 'ICICIPRULI', 'IDFCFIRSTB', 'INDIANB', 'INDUSINDBK', 'IREDA', 'IRFC', 'KOTAKBANK', 'LICHSGFIN', 'LICI', 'LTF', 'MAHABANK', 'MANAPPURAM', 'MFSL', 'MOTILALOFS', 'MUTHOOTFIN', 'NAM-INDIA', 'PFC', 'PNB', 'PNBHOUSING', 'RBLBANK', 'RECLTD', 'SBICARD', 'SBILIFE', 'SBIN', 'SHRIRAMFIN', 'UNIONBANK', 'YESBANK'],
-    'Capital Goods': ['ABB', 'AMBER', 'BEL', 'BHEL', 'BLUESTARCO', 'CGPOWER', 'CROMPTON', 'CUMMINSIND', 'GVT&D', 'HAL', 'HAVELLS', 'KAYNES', 'KEI', 'LT', 'POLYCAB', 'POWERINDIA', 'PREMIERENE', 'SIEMENS', 'SUZLON', 'TIINDIA', 'VOLTAS', 'WAAREEENER'],
-    'Cement': ['AMBUJACEM', 'SHREECEM', 'ULTRACEMCO'],
-    'Chemicals': ['ASIANPAINT', 'ASTRAL', 'PIDILITIND', 'PIIND', 'SOLARINDS', 'SRF', 'SUPREMEIND', 'UPL'],
-    'Consumer Discretionary': ['DIXON', 'PAGEIND', 'PGEL', 'TITAN'],
-    'Consumer Internet': ['ETERNAL', 'NAUKRI', 'NYKAA', 'PAYTM', 'POLICYBZR', 'SWIGGY'],
-    'Defence': ['BDL', 'COCHINSHIP', 'MAZDOCK'],
-    'Diversified': ['ADANIENT', 'BAJAJHLDNG', 'GRASIM'],
+    'Auto': ['ATHERENERG', 'BAJAJ-AUTO', 'BHARATFORG', 'BOSCHLTD', 'EICHERMOT', 'FORCEMOT', 'HEROMOTOCO', 'HYUNDAI', 'M&M', 'MARUTI', 'MOTHERSON', 'SONACOMS', 'TIINDIA', 'TMPV', 'TVSMOTOR', 'UNOMINDA'],
+    'Capital Goods': ['ABB', 'APARINDS', 'APLAPOLLO', 'ASHOKLEY', 'ASTRAL', 'BDL', 'BEL', 'BHEL', 'CGPOWER', 'COCHINSHIP', 'CUMMINSIND', 'DATAPATTNS', 'ENRIN', 'GVT&D', 'HAL', 'INOXWIND', 'KAYNES', 'KEI', 'MAZDOCK', 'POLYCAB', 'POWERINDIA', 'PREMIERENE', 'SIEMENS', 'SUPREMEIND', 'SUZLON', 'SYRMA', 'WAAREEENER'],
+    'Chemicals': ['COROMANDEL', 'NAVINFLUOR', 'PIDILITIND', 'PIIND', 'SOLARINDS', 'SRF', 'UPL'],
+    'Construction': ['LT', 'NBCC', 'RVNL'],
+    'Construction Materials': ['AMBUJACEM', 'GRASIM', 'SHREECEM', 'ULTRACEMCO'],
+    'Consumer Durables': ['AMBER', 'ASIANPAINT', 'BLUESTARCO', 'CROMPTON', 'DIXON', 'HAVELLS', 'KALYANKJIL', 'PGEL', 'TITAN', 'VOLTAS'],
+    'Consumer Services': ['DMART', 'ETERNAL', 'INDHOTEL', 'JUBLFOOD', 'NAUKRI', 'NYKAA', 'SWIGGY', 'TRENT', 'VMM'],
     'FMCG': ['BRITANNIA', 'COLPAL', 'DABUR', 'GODFRYPHLP', 'GODREJCP', 'HINDUNILVR', 'ITC', 'MARICO', 'NESTLEIND', 'PATANJALI', 'RADICO', 'TATACONSUM', 'UNITDSPR', 'VBL'],
-    'Financial Services': ['BSE', 'CAMS', 'CDSL', 'IEX', 'JIOFIN', 'KFINTECH', 'MCX'],
-    'Healthcare': ['APOLLOHOSP', 'FORTIS', 'MAXHEALTH'],
-    'Hospitality': ['INDHOTEL'],
-    'IT': ['COFORGE', 'HCLTECH', 'INFY', 'KPITTECH', 'MPHASIS', 'OFSS', 'PERSISTENT', 'SAGILITY', 'TATAELXSI', 'TCS', 'TECHM', 'WIPRO'],
-    'Infrastructure': ['ADANIPORTS', 'GMRAIRPORT', 'NBCC', 'RVNL'],
-    'Logistics': ['CONCOR', 'DELHIVERY'],
-    'Metals & Mining': ['APLAPOLLO', 'COALINDIA', 'HINDALCO', 'HINDZINC', 'JINDALSTEL', 'JSWSTEEL', 'NATIONALUM', 'NMDC', 'SAIL', 'TATASTEEL', 'VEDL'],
-    'Oil & Gas': ['BPCL', 'GAIL', 'HINDPETRO', 'IOC', 'OIL', 'ONGC', 'PETRONET', 'RELIANCE'],
-    'Pharma': ['ALKEM', 'AUROPHARMA', 'BIOCON', 'CIPLA', 'DIVISLAB', 'DRREDDY', 'GLENMARK', 'LAURUSLABS', 'LUPIN', 'MANKIND', 'SUNPHARMA', 'TORNTPHARM', 'ZYDUSLIFE'],
-    'Real Estate': ['DLF', 'GODREJPROP', 'LODHA', 'OBEROIRLTY', 'PHOENIXLTD', 'PRESTIGE'],
-    'Retail': ['DMART', 'JUBLFOOD', 'KALYANKJIL', 'TRENT', 'VMM'],
+    'Financial Services': ['360ONE', 'ABCAPITAL', 'ANANDRATHI', 'ANGELONE', 'AUBANK', 'AXISBANK', 'BAJAJFINSV', 'BAJAJHLDNG', 'BAJFINANCE', 'BANDHANBNK', 'BANKBARODA', 'BANKINDIA', 'BSE', 'CAMS', 'CANBK', 'CDSL', 'CHOLAFIN', 'CUB', 'FEDERALBNK', 'HDFCAMC', 'HDFCBANK', 'HDFCLIFE', 'ICICIBANK', 'ICICIGI', 'ICICILIFE', 'IDFCFIRSTB', 'IEX', 'INDIANB', 'INDUSINDBK', 'IREDA', 'IRFC', 'JIOFIN', 'KARURVYSYA', 'KFINTECH', 'KOTAKBANK', 'LICHSGFIN', 'LICI', 'LTF', 'MAHABANK', 'MANAPPURAM', 'MCX', 'MFSL', 'MOTILALOFS', 'MUTHOOTFIN', 'NAM-INDIA', 'PAYTM', 'PFC', 'PNB', 'PNBHOUSING', 'POLICYBZR', 'RBLBANK', 'RECLTD', 'SBICARD', 'SBILIFE', 'SBIN', 'SHRIRAMFIN', 'UJJIVANSFB', 'UNIONBANK', 'YESBANK'],
+    'Healthcare': ['ACUTAAS', 'ALKEM', 'APOLLOHOSP', 'AUROPHARMA', 'BIOCON', 'CIPLA', 'DIVISLAB', 'DRREDDY', 'FORTIS', 'GLENMARK', 'LAURUSLABS', 'LUPIN', 'MANKIND', 'MAXHEALTH', 'SUNPHARMA', 'TORNTPHARM', 'ZYDUSLIFE'],
+    'IT': ['COFORGE', 'HCLTECH', 'INFY', 'KPITTECH', 'LTM', 'MPHASIS', 'OFSS', 'PERSISTENT', 'SAGILITY', 'TATAELXSI', 'TCS', 'TECHM', 'WIPRO'],
+    'Metals & Mining': ['ADANIENT', 'HINDALCO', 'HINDZINC', 'JINDALSTEL', 'JSWSTEEL', 'NATIONALUM', 'NMDC', 'SAIL', 'TATASTEEL', 'VEDL'],
+    'Oil, Gas & Fuels': ['BPCL', 'COALINDIA', 'GAIL', 'HINDPETRO', 'IOC', 'OIL', 'ONGC', 'PETRONET', 'RELIANCE'],
+    'Power': ['ADANIENSOL', 'ADANIGREEN', 'ADANIPOWER', 'JSWENERGY', 'NHPC', 'NTPC', 'POWERGRID', 'TATAPOWER'],
+    'Realty': ['DLF', 'GODREJPROP', 'LODHA', 'OBEROIRLTY', 'PHOENIXLTD', 'PRESTIGE'],
+    'Services': ['ADANIPORTS', 'CONCOR', 'DELHIVERY', 'GMRAIRPORT', 'INDIGO'],
     'Telecom': ['BHARTIARTL', 'IDEA', 'INDUSTOWER'],
-    'Utilities': ['ADANIENSOL', 'ADANIGREEN', 'ADANIPOWER', 'INOXWIND', 'JSWENERGY', 'NHPC', 'NTPC', 'POWERGRID', 'TATAPOWER'],
+    'Textiles': ['PAGEIND'],
 }
 
 SYMBOL_SECTOR = {sym: sec for sec, syms in SECTOR_MAP.items() for sym in syms}
