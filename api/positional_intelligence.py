@@ -452,6 +452,15 @@ def _get_positional_intelligence_uncached(min_consec: int = 0):
 
     SYMBOLS = list(pi_data.keys()) if pi_data else list(sym_history.keys())
     _roll_n = 0  # stocks whose near month is draining hard (rollover week marker)
+    # Dec 23 2026: in the last days before expiry EVERY stock is read on near + next month OI together, from the same day
+    # Weekly / Monthly buildup switches. Before, only stocks draining 5% or more were, so one column mixed two measures.
+    _roll_window = False
+    try:
+        from datetime import datetime as _dtw
+        from services.fut_oi_final import ROLLOVER_DAYS
+        _roll_window = 0 <= (_dtw.strptime(str(expiry)[:10], "%Y-%m-%d").date() - now_ist.date()).days <= ROLLOVER_DAYS
+    except Exception as e:
+        print(f"[PI] rollover window check failed (near-month basis kept): {e}")
 
     for sym in SYMBOLS:
         pi = pi_data.get(sym, {})
@@ -496,8 +505,9 @@ def _get_positional_intelligence_uncached(min_consec: int = 0):
         # Nov 20 2026: rollover week. Show the near + next month OI change (what the buildup tag is judged on) when the
         # near month alone is draining hard, so the number matches the tag.
         _show_oi = float(pi.get("latest_fut_oi_chg") or 0)
-        if _show_oi <= -5 and history:
+        if _show_oi <= -5:
             _roll_n += 1
+        if (_show_oi <= -5 or _roll_window) and history:
             try:
                 from utils.oi_math import combined_oi_pct
                 _h = history[-1]
@@ -615,7 +625,7 @@ def _get_positional_intelligence_uncached(min_consec: int = 0):
             # month alone is negative for almost every stock and nothing could qualify. When the near month is
             # draining hard (-5% or worse), judge on the OI-weighted near + next month change instead.
             _gate_oi = today_oi
-            if today_oi <= -5 and today_oi_next is not None:
+            if (today_oi <= -5 or _roll_window) and today_oi_next is not None:
                 from utils.oi_math import combined_oi_pct
                 _c = combined_oi_pct(today_oi_abs, today_oi, today_oi_abs_next, today_oi_next)
                 if _c is not None:
@@ -655,6 +665,8 @@ def _get_positional_intelligence_uncached(min_consec: int = 0):
                                 "today_oi_chg": round(_gate_oi, 2),
                                 "next_month_oi_chg": round(today_oi_next, 2) if today_oi_next is not None else None,
                                 "combined_oi_chg": round(_gate_oi, 2) if _gate_oi != today_oi else today_oi_combined,
+                                # near month alone, sent only when today_oi_chg is near + next month together
+                                "near_month_oi_chg": round(today_oi, 2) if _gate_oi != today_oi else None,
                                 "today_oi_abs": today_oi_abs,
                                 "next_month_oi_abs": today_oi_abs_next,
                                 "price_chg": round(today_price, 2),
@@ -789,7 +801,7 @@ def _get_positional_intelligence_uncached(min_consec: int = 0):
         "series_start": series_start,
         "total_trading_days": max((p.get("total_days", 0) for p in pi_data.values()), default=0),
         "date": today_str,
-        "rollover_week": _roll_n >= max(20, int(0.15 * max(len(SYMBOLS), 1))),
+        "rollover_week": _roll_window or _roll_n >= max(20, int(0.15 * max(len(SYMBOLS), 1))),
         "active_conviction": active_conviction,
         "stealth_all": stealth_all,
         "stealth_buildup": stealth_buildup,  # already tier-capped (12 ELITE + 8 STRONG + 5 WATCH) above
