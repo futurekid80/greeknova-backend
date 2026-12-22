@@ -9,6 +9,7 @@ Definitions (kept deliberately simple, shown on the page):
   if the stock opened beyond it, plus a 0.05% slip because nobody gets the exact
   level (without it, pure random prices wrongly look "better" on this rule).
   Session 1 = that same day's close.
+  Previous week / month levels count once: the first day that week / month it crosses.
 - RSI(14) / ADX(14), Wilder: known only at the close, so it starts at the NEXT
   day's open. Session 1 = that next day's close.
 - Every move is signed in the rule's direction (+ = went the rule's way).
@@ -20,7 +21,7 @@ Definitions (kept deliberately simple, shown on the page):
 import statistics
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 INDICES = {"NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "SENSEX", "BANKEX", "NIFTYNXT50"}
 HORIZONS = (1, 3, 5, 10)
@@ -35,6 +36,10 @@ MIN_DIFF = 0.10      # % -- smaller gaps vanish in brokerage, so never called di
 RULES = [
     {"id": "pdh", "name": "Breaks previous day high", "dir": 1, "group": "level"},
     {"id": "pdl", "name": "Breaks previous day low", "dir": -1, "group": "level"},
+    {"id": "pwh", "name": "Breaks previous week high", "dir": 1, "group": "level"},
+    {"id": "pwl", "name": "Breaks previous week low", "dir": -1, "group": "level"},
+    {"id": "pmh", "name": "Breaks previous month high", "dir": 1, "group": "level"},
+    {"id": "pml", "name": "Breaks previous month low", "dir": -1, "group": "level"},
     {"id": "rsi60", "name": "RSI crosses above 60", "dir": 1, "group": "rsi"},
     {"id": "rsi40", "name": "RSI crosses below 40", "dir": -1, "group": "rsi"},
     {"id": "adx_up", "name": "ADX rises above 25, buyers stronger", "dir": 1, "group": "adx"},
@@ -101,6 +106,14 @@ def split_segments(bars):
     return segs
 
 
+def _week(d):
+    return date.fromisoformat(d).isocalendar()[:2]
+
+
+def _month(d):
+    return d[:7]
+
+
 def signals_for_segment(bars):
     """rule id -> [(entry_index, entry_price)]"""
     o, h, l, c = ([b[k] for b in bars] for k in "ohlc")
@@ -108,6 +121,25 @@ def signals_for_segment(bars):
     rs = rsi_series(c)
     adx, pdi, mdi = adx_series(h, l, c)
     out = {r["id"]: [] for r in RULES}
+    for hi, lo, key in (("pwh", "pwl", _week), ("pmh", "pml", _month)):
+        prev = cur = None          # [high, low] of the last finished / running period
+        k0, up, dn = None, False, False
+        for i in range(n):
+            k = key(bars[i]["d"])
+            if k != k0:
+                prev, cur, k0, up, dn = cur, [h[i], l[i]], k, False, False
+            else:
+                cur = [max(cur[0], h[i]), min(cur[1], l[i])]
+            if not prev:
+                continue
+            if not up and h[i] > prev[0]:
+                up = True
+                if i >= WARMUP:
+                    out[hi].append((i, max(o[i], prev[0]) * (1 + SLIP)))
+            if not dn and l[i] < prev[1]:
+                dn = True
+                if i >= WARMUP:
+                    out[lo].append((i, min(o[i], prev[1]) * (1 - SLIP)))
     for i in range(WARMUP, n):
         if h[i] > h[i - 1]:
             out["pdh"].append((i, max(o[i], h[i - 1]) * (1 + SLIP)))
@@ -156,7 +188,7 @@ def study_symbol(bars, day_idx):
                     pts = [seg[i]["c"]] if level else [seg[i]["l"] if s > 0 else seg[i]["h"]]
                     pts += [b["l"] if s > 0 else b["h"] for b in seg[i + 1:j + 1]]
                     worst = min(0.0, min(s * (p / px - 1) * 100 for p in pts))
-                    rows[r["id"]][k].append((seg[i]["d"], day_idx[seg[i]["d"]] // BLOCK, mv, worst))
+                    rows[r["id"]][k].append((seg[i]["d"], day_idx[seg[i]["d"]] // BLOCK, mv, worst, px, seg[j]["c"], seg[j]["d"]))
     return rows, base, elig
 
 
@@ -184,7 +216,7 @@ def summarise(rule, k, per_symbol):
         b_mean += m * len(ev)
         b_pos += p * len(ev)
         runs.append(_run([e[2] for e in ev]))
-        for _, blk, x, w in ev:
+        for _, blk, x, w, *_r in ev:
             mv.append(x)
             worst.append(w)
             q = blocks.setdefault(blk, [0.0, 0])
@@ -285,6 +317,6 @@ def get_method_study(symbol: str = "ALL"):
     res, first, nb = hit
     out.update({"from": first, "sessions": nb,
                 "results": {r["id"]: {str(k): summarise(r, k, [res]) for k in HORIZONS} for r in RULES},
-                "events": {r["id"]: {str(k): [{"d": e[0], "m": round(e[2], 2)} for e in res[0][r["id"]][k][-12:]][::-1]
+                "events": {r["id"]: {str(k): [{"d": e[0], "m": round(e[2], 2), "from": round(e[4], 2), "to": round(e[5], 2), "end": e[6]} for e in res[0][r["id"]][k][-12:]][::-1]
                                      for k in HORIZONS} for r in RULES}})
     return out
