@@ -3327,6 +3327,17 @@ def cpr_levels(symbol: str):
     from api.cpr import get_cpr_levels_for_symbol
     return get_cpr_levels_for_symbol(symbol.upper())
 
+@app.get("/method-study")
+def method_study(symbol: str = "ALL"):
+    """Dec 22 2026, TRIAL: past behaviour of common price rules (daily bars only)."""
+    from services.method_study import get_method_study
+    try:
+        return get_method_study(symbol)
+    except Exception as e:
+        print(f"[method_study] failed: {e}")
+        return {"error": "Could not load the study right now"}
+
+
 @app.get("/index-ratio")
 def index_ratio(a: str = "BANKNIFTY", b: str = "NIFTY", days: int = 120):
     from api.index_ratio import get_index_ratio
