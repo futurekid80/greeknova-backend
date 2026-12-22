@@ -3793,6 +3793,13 @@ def admin_official_close_sync(date: str, mode: str = "dry"):
     return sync_official_close(get_supabase(), date, dry_run=(mode != "write"))
 
 
+@app.get("/admin/fill-missing-day")
+def admin_fill_missing_day(date: str, symbols: str = "", mode: str = "dry"):
+    """Add rows missing for a past day from NSE's files; never changes a row we hold. mode=dry (default) only reports."""
+    from services.fill_missing_days import fill_missing_day
+    return fill_missing_day(get_supabase(), date, [x.strip() for x in symbols.split(",") if x.strip()], dry=(mode != "write"))
+
+
 @app.get("/admin/fut-oi-final")
 def admin_fut_oi_final(date: str, mode: str = "dry"):
     """Bring one day's stored futures OI (near, next, % and label) to NSE's final file. mode=dry (default) only reports."""
