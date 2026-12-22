@@ -606,7 +606,9 @@ def _get_positional_intelligence_uncached(min_consec: int = 0):
             # up as OI leaving near-month and arriving in next-month in
             # roughly equal size, so it largely cancels out here -- what's
             # left over is closer to real net positioning change.
-            today_oi_combined = round(today_oi + today_oi_next, 2) if today_oi_next is not None else None
+            # Dec 22 2026: change in TOTAL OI, not the two percentages added together (MPHASIS read +75.2% for a real +6.3%).
+            from utils.oi_math import combined_oi_pct as _comb_pct
+            today_oi_combined = _comb_pct(today_oi_abs, today_oi, today_oi_abs_next, today_oi_next)
             # Nov 3 2026: outer gate widened 1.0 -> 1.5 so the WATCH band (price up to 1.5%) is reachable; the old
             # capped list / summary count below still only use |price| <= 1.0, so existing cards and counts don't change.
             # Nov 20 2026: rollover week. Near-month OI drains into next month, so with NSE's final figures the near

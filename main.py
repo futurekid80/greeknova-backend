@@ -3785,6 +3785,13 @@ def admin_data_quality(kind: str = "evening", notify: int = 0, force: int = 1):
     return {"kind": kind, "results": run_data_quality(get_supabase(), kind=kind, notify=bool(notify), force=bool(force))}
 
 
+@app.get("/admin/official-close-sync")
+def admin_official_close_sync(date: str, mode: str = "dry"):
+    """Make close, % change, signal and next-day CPR match NSE's file for one day. mode=dry (default) only reports."""
+    from services.official_close_sync import sync_official_close
+    return sync_official_close(get_supabase(), date, dry_run=(mode != "write"))
+
+
 @app.get("/admin/bars-check")
 def admin_bars_check(days: int = 5, symbols: str = "HINDALCO,RELIANCE,DATAPATTNS"):
     """Read-only: compare spot_daily_bars with NSE's cash end-of-day file for the last `days` sessions."""

@@ -157,6 +157,20 @@ def _check_bars(sb, today):
     return st, f"{len(bars)} bars today; {off} of {n} closes differ from stored close by >0.5%"
 
 
+def _check_official_prices(sb, today):
+    """The close and day's % change members see, against NSE's own file, stock by stock. No tolerance beyond rounding."""
+    from services.official_close_sync import compare_with_nse
+    bad, n = compare_with_nse(sb, today.isoformat())
+    if bad is None:
+        return WARN, "NSE cash file not available, prices could not be verified"
+    if n < 150:
+        return FAIL, f"only {n} stocks could be compared with NSE"
+    if bad:
+        bad.sort(key=lambda b: -abs(float(b[3] or 0) - b[4]))
+        return FAIL, f"{len(bad)} of {n} stocks differ from NSE's official close / % change: " + ", ".join(f"{b[0]} {b[3]}% (NSE {b[4]}%)" for b in bad[:5])
+    return OK, f"all {n} stocks match NSE's official close and % change"
+
+
 def _check_bars_final(sb, today):
     r = sb.from_("job_status").select("detail").eq("job_name", "bars_final").limit(1).execute().data or []
     got = (r[0].get("detail") or "")[:10] if r else ""
@@ -184,7 +198,7 @@ def _check_snapshot_close(sb, today):
 
 
 EVENING = [("final_oi_written", _check_final_oi_written), ("oi_matches_nse", _check_oi_matches_nse),
-           ("summary_rows", _check_summary_rows), ("symbol_gaps", _check_symbol_gaps), ("sectors", _check_sectors), ("bars", _check_bars), ("bars_final", _check_bars_final),
+           ("summary_rows", _check_summary_rows), ("symbol_gaps", _check_symbol_gaps), ("sectors", _check_sectors), ("bars", _check_bars), ("official_prices", _check_official_prices), ("bars_final", _check_bars_final),
            ("pcr_daily", _check_pcr_daily), ("snapshot_close", _check_snapshot_close)]
 
 
@@ -199,6 +213,11 @@ def _check_heal_job(sb, today):
     if r[0]["status"] != "success":
         return FAIL, f"spot_bars_heal: {r[0].get('detail')}"
     return OK, r[0].get("detail") or "ran"
+
+
+def _check_official_prices_prev(sb, today):
+    from utils.market_calendar import get_prev_trading_day
+    return _check_official_prices(sb, get_prev_trading_day(today))
 
 
 def _check_kite_session(sb, today):
@@ -233,7 +252,7 @@ def _check_pcr_live(sb, today):
     return (OK if age <= 25 else FAIL), f"latest PCR point {age:.0f} min ago"
 
 
-MORNING = [("heal_job", _check_heal_job), ("kite_session", _check_kite_session)]
+MORNING = [("heal_job", _check_heal_job), ("official_prices", _check_official_prices_prev), ("kite_session", _check_kite_session)]
 LIVE = [("live_snapshots", _check_live_snapshots), ("pcr_live", _check_pcr_live)]
 
 
@@ -247,6 +266,14 @@ def run_data_quality(supabase, kind="evening", notify=True, force=False):
             return {"skipped": "not a trading day"}
         today = get_prev_trading_day(today)
     checks = {"evening": EVENING, "morning": MORNING, "live": LIVE}[kind]
+    if kind in ("evening", "morning") and not force:
+        # Dec 22 2026: correct first, then verify. A rebuild after a restart would otherwise bring the 15:36 price back.
+        try:
+            from services.official_close_sync import sync_official_close
+            _d = today if kind == "evening" else get_prev_trading_day(today)
+            print(f"[official_close_sync] before {kind} check: {sync_official_close(supabase, _d.isoformat())}")
+        except Exception as e:
+            print(f"[official_close_sync] before {kind} check failed: {e}")
     results = []
     for name, fn in checks:
         try:

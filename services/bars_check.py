@@ -20,7 +20,7 @@ def _nse_cash(d):
         if r.get("SERIES") != "EQ":
             continue
         try:
-            out[r["SYMBOL"].upper()] = {k: float(r[k]) for k in ("OPEN_PRICE", "HIGH_PRICE", "LOW_PRICE", "LAST_PRICE", "CLOSE_PRICE", "TTL_TRD_QNTY")}
+            out[r["SYMBOL"].upper()] = {k: float(r[k]) for k in ("PREV_CLOSE", "OPEN_PRICE", "HIGH_PRICE", "LOW_PRICE", "LAST_PRICE", "CLOSE_PRICE", "TTL_TRD_QNTY")}
         except Exception:
             continue
     return out
