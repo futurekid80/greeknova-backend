@@ -26,27 +26,35 @@ def _rows(sb, table, cols, **eq):
     return q.range(0, 999).execute().data or []
 
 
-def _next_expiry(d):
-    from utils.oi_math import is_real_expiry_day
-    e = d
-    for _ in range(45):
-        if is_real_expiry_day(e):
-            return e
-        e += timedelta(days=1)
-    return None
+# NSE's previous close for these days belongs to a special session we hold no row for (Muhurat, Sun 8 Nov 2026). Using it
+# would drop that session's move out of the weekly and monthly totals, so the stored Friday-to-Monday change stays.
+KEEP_AS_STORED = {"2026-11-09"}
 
 
-def _signal_oi(row, prev_row, d, exp):
-    """The OI change the stored signal is judged on: near month, near + next in rollover week, real totals on expiry."""
+def _signal_bases(row, prev_row):
+    """The three OI figures a day's buildup label has been judged on over time: near month, near + next, real totals."""
     from utils.oi_math import combined_oi_pct, totals_change_pct
     near = row.get("fut_oi_chg_pct")
-    if exp and d == exp:
-        t = totals_change_pct(row, prev_row or {})
-        return t if t is not None else near
-    if exp and (exp - d).days <= 6:
-        c = combined_oi_pct(row.get("fut_oi_close"), near, row.get("fut_oi_close_next"), row.get("fut_oi_chg_pct_next"))
-        return c if c is not None else near
-    return near
+    return {"near": near,
+            "combined": combined_oi_pct(row.get("fut_oi_close"), near, row.get("fut_oi_close_next"), row.get("fut_oi_chg_pct_next")),
+            "totals": totals_change_pct(row, prev_row or {})}
+
+
+def _day_basis(cur, old, prices, signal):
+    """Which basis that day's stored labels were made with (rollover weeks differ). None if no basis explains them."""
+    hit, n = {"near": 0, "combined": 0, "totals": 0}, 0
+    for sym, r in cur.items():
+        p = prices.get(sym)
+        if r.get("fut_signal") is None or p is None or r.get("fut_oi_chg_pct") is None:
+            continue
+        n += 1
+        for k, v in _signal_bases(r, old.get(sym)).items():
+            if v is not None and signal(float(v), float(p)) == r["fut_signal"]:
+                hit[k] += 1
+    if not n:
+        return None
+    best = max(hit, key=hit.get)
+    return best if hit[best] >= 0.8 * n else None
 
 
 def official_change(x):
@@ -57,6 +65,8 @@ def compare_with_nse(sb, trade_date, nse=None):
     """Read-only: [(symbol, stored close, official close, stored %, official %)] for every stock that differs."""
     from services.bars_check import _nse_cash
     from utils.corp_action import flagged_days
+    if trade_date in KEEP_AS_STORED:
+        return [], 0
     nse = nse or _nse_cash(date.fromisoformat(trade_date))
     if not nse:
         return None, 0
@@ -87,25 +97,30 @@ def sync_official_close(sb, trade_date, dry_run=False):
     nxt = d + timedelta(days=1)
     while not is_trading_day(nxt):
         nxt += timedelta(days=1)
-    exp = _next_expiry(d)
     bad, n = compare_with_nse(sb, trade_date, nse)
     cols = "symbol,fut_signal,fut_oi_chg_pct,fut_oi_chg_pct_next,fut_oi_close,fut_oi_close_next"
     cur = {r["symbol"]: r for r in _rows(sb, "daily_oi_summary", cols, trade_date=trade_date)}
     old = {r["symbol"]: r for r in _rows(sb, "daily_oi_summary", cols, trade_date=prev.isoformat())}
 
+    stored_pct = {r["symbol"]: r.get("price_chg_pct") for r in _rows(sb, "daily_oi_summary", "symbol,price_chg_pct", trade_date=trade_date)}
+    basis = _day_basis(cur, old, stored_pct, _signal)
+
     jobs, flips = [], []
     for sym, c, oc, p, op in bad:
         r = cur[sym]
         upd = {"close_price": oc, "price_chg_pct": op}
-        if r.get("fut_signal") is not None:
-            sig = _signal(_signal_oi(r, old.get(sym), d, exp), op)
+        oi = _signal_bases(r, old.get(sym)).get(basis) if basis else None
+        if r.get("fut_signal") is not None and oi is not None:
+            sig = _signal(float(oi), op)
             if sig != r["fut_signal"]:
                 upd["fut_signal"] = sig
                 flips.append(f"{sym} {p}->{op} {r['fut_signal']}->{sig}")
         jobs.append(("daily_oi_summary", trade_date, sym, upd))
 
+    from utils.market_calendar import today_ist
     n_cpr = 0
-    for c in _rows(sb, "cpr_levels", "symbol,is_index,prev_high,prev_low,prev_close,prev_tc,prev_bc", trade_date=nxt.isoformat()):
+    # CPR only for a day still ahead (or today). Past CPR rows also carry their own day's outcome, so they are left alone.
+    for c in [] if nxt < today_ist() else _rows(sb, "cpr_levels", "symbol,is_index,prev_high,prev_low,prev_close,prev_tc,prev_bc", trade_date=nxt.isoformat()):
         x = nse.get(c["symbol"].upper())
         if not x or c.get("is_index"):
             continue
@@ -132,7 +147,6 @@ def sync_official_close(sb, trade_date, dry_run=False):
         with ThreadPoolExecutor(6) as ex:
             list(ex.map(_w, jobs))
         try:
-            from utils.market_calendar import today_ist
             if d == today_ist():
                 from services.fut_oi_final import refresh_eod_caches
                 refresh_eod_caches(sb)
@@ -144,5 +158,5 @@ def sync_official_close(sb, trade_date, dry_run=False):
         except Exception as e:
             print(f"[official_close_sync] cache refresh failed (non-fatal): {e}")
     big = sorted(bad, key=lambda b: -abs(float(b[3] or 0) - b[4]))[:8]
-    return {"date": trade_date, "compared": n, "summary_fixed": len(bad), "cpr_fixed": n_cpr, "signal_changes": flips,
+    return {"date": trade_date, "compared": n, "summary_fixed": len(bad), "cpr_fixed": n_cpr, "signal_basis": basis, "signal_changes": flips,
             "largest": [f"{b[0]} {b[3]}% -> {b[4]}%" for b in big], "failed": failed[:5], "dry_run": dry_run}
