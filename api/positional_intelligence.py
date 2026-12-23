@@ -775,6 +775,23 @@ def _get_positional_intelligence_uncached(min_consec: int = 0):
                 _raw_fut_price_chg = today_vol_row.get("price_chg_pct")
                 if vol_ratio >= 1.5 and _raw_fut_price_chg is not None:
                     fut_oi = float(today_vol_row.get("fut_oi_chg_pct") or 0)
+                    _vb_basis = "near"
+                    # Dec 23 2026: expiry week -> judge on near + next month OI together, like the rest of this page. On the near
+                    # month alone every stock reads Long Unwinding / Short Covering, which is only rollover.
+                    if _roll_window:
+                        try:
+                            from utils.oi_math import combined_oi_pct as _cop2, is_real_expiry_day as _ied2, totals_change_pct as _tcp2
+                            _hv = [h for h in history if str(h["trade_date"])[:10] <= today_str]
+                            if _hv and str(_hv[-1]["trade_date"])[:10] == today_str:
+                                _h = _hv[-1]
+                                _c2 = _cop2(_h.get("fut_oi_close"), _h.get("fut_oi_chg_pct"), _h.get("fut_oi_close_next"), _h.get("fut_oi_chg_pct_next"))
+                                if len(_hv) > 1 and _ied2(datetime.strptime(today_str, "%Y-%m-%d").date()):
+                                    _t3 = _tcp2(_h, _hv[-2])
+                                    _c2 = _t3 if _t3 is not None else _c2
+                                if _c2 is not None:
+                                    fut_oi, _vb_basis = float(_c2), "near_next"
+                        except Exception as e:
+                            print(f"[PI] {sym} vol breakout near+next failed (near month used): {e}")
                     price_chg = float(_raw_fut_price_chg)
                     if abs(fut_oi) >= 2.0:
                         if fut_oi > 0 and price_chg >= 0.3:
@@ -796,6 +813,7 @@ def _get_positional_intelligence_uncached(min_consec: int = 0):
                                 "vol_avg_5d": round(avg_5d),
                                 "fut_oi_chg_pct": round(fut_oi, 2),
                                 "price_chg_pct": round(price_chg, 2),
+                                "oi_basis": _vb_basis,
                             })
 
         # ── Series Buildup ────────────────────────────────────────────────
