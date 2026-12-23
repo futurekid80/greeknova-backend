@@ -31,6 +31,28 @@ def flagged_symbols_since(supabase, start_date: str) -> frozenset:
     return frozenset(s for (s, d) in flagged_days(supabase) if d >= start_date)
 
 
+def split_factors(supabase) -> dict:
+    """{SYMBOL: [('YYYY-MM-DD', factor)]} for splits / bonuses with a known factor (1 old share = `factor` new ones).
+    Prices from BEFORE that day must be divided by the factor to compare with prices from that day on."""
+    try:
+        rows = supabase.from_("corporate_action_days").select("symbol,trade_date,price_factor").limit(5000).execute().data or []
+        out = {}
+        for r in rows:
+            if r.get("price_factor") and float(r["price_factor"]) > 0:
+                out.setdefault(r["symbol"].upper(), []).append((str(r["trade_date"])[:10], float(r["price_factor"])))
+        return out
+    except Exception as e:
+        print(f"[corp_action] factor lookup failed, prices left as they are: {e}")
+        return {}
+
+
+def split_adjust(price: float, day: str, factors) -> float:
+    for d, f in factors or ():
+        if day < d:
+            price = price / f
+    return price
+
+
 def looks_like_corp_action(price_chg, oi_chg) -> bool:
     """Candidate test, used for LOGGING only: a huge price move whose size is mirrored by an opposite OI move
     (price factor x OI factor close to 1). Real crashes can also match, so a person confirms before flagging."""

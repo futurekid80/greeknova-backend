@@ -389,6 +389,10 @@ def compute_and_store_weekly_monthly_cpr(trade_date: str = None):
     month_start_ts = f"{prev_month_start.isoformat()}T00:00:00+00:00"
     month_end_ts   = (prev_month_end + timedelta(days=1)).isoformat() + "T00:00:00+00:00"
 
+    # Dec 23 2026: prices from before a split / bonus are brought to today's scale (BOSCHLTD 23 Dec: 1 old share = 20 new)
+    from utils.corp_action import split_adjust as _adj, split_factors
+    _splits = split_factors(supabase)
+
     for sym in all_symbols:
         try:
             week_rows = supabase.from_("cmp_prices")\
@@ -399,7 +403,7 @@ def compute_and_store_weekly_monthly_cpr(trade_date: str = None):
                 .order("timestamp")\
                 .limit(5000)\
                 .execute()
-            week_cmps = [float(r["cmp"]) for r in (week_rows.data or []) if r.get("cmp")]
+            week_cmps = [_adj(float(r["cmp"]), str(r["timestamp"])[:10], _splits.get(sym)) for r in (week_rows.data or []) if r.get("cmp")]
             if week_cmps:
                 weekly_ohlc[sym] = {
                     "high":  max(week_cmps),
@@ -415,7 +419,7 @@ def compute_and_store_weekly_monthly_cpr(trade_date: str = None):
                 .order("timestamp")\
                 .limit(20000)\
                 .execute()
-            month_cmps = [float(r["cmp"]) for r in (month_rows.data or []) if r.get("cmp")]
+            month_cmps = [_adj(float(r["cmp"]), str(r["timestamp"])[:10], _splits.get(sym)) for r in (month_rows.data or []) if r.get("cmp")]
             if month_cmps:
                 monthly_ohlc[sym] = {
                     "high":  max(month_cmps),
