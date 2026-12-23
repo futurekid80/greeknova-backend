@@ -997,6 +997,12 @@ async def lifespan(app: FastAPI):
                     print(f"[official_close_sync] {_sr}")
                 except Exception as _e7:
                     print(f"[official_close_sync] failed: {_e7}")
+                # Dec 23 2026: closes are final now -> rebuild the saved copies (expiry-week Positional moves to today here)
+                try:
+                    from services.fut_oi_final import refresh_eod_caches
+                    refresh_eod_caches(_gs6())
+                except Exception as _e8:
+                    print(f"[bars_final] cache refresh failed: {_e8}")
         except Exception as e:
             print(f"[bars_final] nightly job failed: {e}")
     # NSE's cash file is out by evening; two tries so a late file is still picked up.
@@ -4413,6 +4419,12 @@ def cpr_scanner():
     from api.cpr import get_cpr_scanner
     return get_cpr_scanner()
     
+@app.get("/expiry-week-state")
+def expiry_week_state_route():
+    """Rollover week: is today's futures OI still provisional, and which day is the last confirmed one."""
+    from utils.expiry_week import expiry_week_state
+    return expiry_week_state(get_supabase())
+
 @app.get("/cpr-scanner-timeframe")
 def cpr_scanner_timeframe(timeframe: str = "daily"):
     from api.cpr import get_cpr_scanner_timeframe

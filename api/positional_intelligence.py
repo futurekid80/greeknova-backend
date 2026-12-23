@@ -141,6 +141,19 @@ def _get_positional_intelligence_uncached(min_consec: int = 0):
         print(f"[PI] Expiry calc failed: {e}")
         return {"error": str(e), "results": []}
 
+    # Dec 23 2026: expiry week -> stay on the last day confirmed by NSE's final files until today's are in (live near + next
+    # OI is double counted during rollover). Prices beside the names still come from the latest day.
+    _price_day, _hold, _closes_final = last_trading_day, False, None
+    try:
+        from utils.expiry_week import expiry_week_state
+        _ews = expiry_week_state(supabase, use_cache=False)
+        _closes_final = _ews.get("closes_final")
+        if _ews["hold"]:
+            _hold = True
+            last_trading_day = today_str = _ews["data_date"]
+    except Exception as e:
+        print(f"[PI] expiry-week check failed (no hold): {e}")
+
     # ── 1. Get positional intelligence from RPC ───────────────────────────
     try:
         rpc = supabase.rpc("get_positional_intelligence", {
@@ -153,18 +166,24 @@ def _get_positional_intelligence_uncached(min_consec: int = 0):
         pi_data = {}
 
     # ── 2. Get stealth buildup data (last 15 days FUT OI history) ─────────
-    hist_start = (today - timedelta(days=25)).isoformat()
+    hist_start = min((today - timedelta(days=25)).isoformat(), str(series_start)[:10])
     try:
-        hist_res = supabase.from_("daily_oi_summary")\
-            .select("symbol, trade_date, fut_oi_chg_pct, fut_oi_chg_pct_next, fut_oi_close, fut_oi_close_next, price_chg_pct, fut_price_chg_pct, close_price, fut_signal")\
-            .gte("trade_date", hist_start)\
-            .lte("trade_date", today_str)\
-            .order("trade_date", desc=False)\
-            .limit(5000)\
-            .execute()
         sym_history = defaultdict(list)
-        for r in (hist_res.data or []):
-            sym_history[r["symbol"]].append(r)
+        _off = 0
+        while True:  # Dec 23 2026: read in pages; a full series is more than 5,000 rows and the newest days would be cut off
+            hist_res = supabase.from_("daily_oi_summary")\
+                .select("symbol, trade_date, fut_oi_chg_pct, fut_oi_chg_pct_next, fut_oi_close, fut_oi_close_next, price_chg_pct, fut_price_chg_pct, close_price, fut_signal")\
+                .gte("trade_date", hist_start)\
+                .lte("trade_date", today_str)\
+                .order("trade_date", desc=False)\
+                .order("symbol", desc=False)\
+                .range(_off, _off + 999)\
+                .execute()
+            for r in (hist_res.data or []):
+                sym_history[r["symbol"]].append(r)
+            if len(hist_res.data or []) < 1000:
+                break
+            _off += 1000
     except Exception as e:
         print(f"[PI] History fetch failed: {e}")
         sym_history = defaultdict(list)
@@ -185,8 +204,8 @@ def _get_positional_intelligence_uncached(min_consec: int = 0):
     try:
         cmp_res = supabase.from_("cmp_prices")\
             .select("symbol, cmp")\
-            .gte("timestamp", f"{last_trading_day}T00:00:00+00:00")\
-            .lte("timestamp", f"{last_trading_day}T23:59:59+00:00")\
+            .gte("timestamp", f"{_price_day}T00:00:00+00:00")\
+            .lte("timestamp", f"{_price_day}T23:59:59+00:00")\
             .order("timestamp", desc=True)\
             .limit(500)\
             .execute()
@@ -199,6 +218,14 @@ def _get_positional_intelligence_uncached(min_consec: int = 0):
     except Exception as e:
         print(f"[PI] CMP fetch failed: {e}")
         cmp_map = {}
+    # Dec 23 2026: once the market is shut and NSE's closing file is in, show the official close, not our last 5-minute price
+    if not is_market and _closes_final and _closes_final >= _price_day:
+        try:
+            for r in supabase.from_("daily_oi_summary").select("symbol, close_price").eq("trade_date", _price_day).limit(1000).execute().data or []:
+                if r.get("close_price"):
+                    cmp_map[r["symbol"]] = float(r["close_price"])
+        except Exception as e:
+            print(f"[PI] official close fetch failed (last price kept): {e}")
 
     # ── 4. Get volume breakout data ───────────────────────────────────────
     vol_start = (today - timedelta(days=35)).isoformat()
@@ -223,7 +250,7 @@ def _get_positional_intelligence_uncached(min_consec: int = 0):
         # CPR is stored for next trading day — find nearest available
         cpr_res = supabase.from_("cpr_levels")\
             .select("symbol, tc, bc, width_label, width_emoji, cpr_trend, trade_date, prev_close")\
-            .gte("trade_date", today_str)\
+            .gte("trade_date", today.isoformat())\
             .order("trade_date", desc=False)\
             .limit(500)\
             .execute()
@@ -233,7 +260,7 @@ def _get_positional_intelligence_uncached(min_consec: int = 0):
 
   # ── 5b. Get live intraday FUT OI change (market hours only) ──────────
     live_oi_map = {}
-    if is_market:
+    if is_market and not _hold:
         try:
             snap_start = f"{today_str}T03:45:00+00:00"  # 9:15 IST
             # (Aug 22 2026): now also select expiry, so this snapshot can
@@ -486,6 +513,39 @@ def _get_positional_intelligence_uncached(min_consec: int = 0):
         series_sb_oi = float(pi.get("series_sb_oi") or 0)
         total_days = int(pi.get("total_days") or 0)
 
+        # Dec 23 2026: rollover window -> streaks for Active Conviction are counted on near + next month OI for EVERY day of
+        # the series, so days before the window (stored on near month only) don't break them. Stored labels are untouched.
+        ac_lb, ac_sb = None, None
+        if _roll_window:
+            try:
+                from utils.oi_math import combined_oi_pct as _cop, is_real_expiry_day as _ied, totals_change_pct as _tcp
+                _sig, _ser = [], [h for h in history if str(h["trade_date"])[:10] >= str(series_start)[:10]]
+                for _i, _h in enumerate(_ser):
+                    _o = _cop(_h.get("fut_oi_close"), _h.get("fut_oi_chg_pct"), _h.get("fut_oi_close_next"), _h.get("fut_oi_chg_pct_next"))
+                    if _i and _ied(datetime.strptime(str(_h["trade_date"])[:10], "%Y-%m-%d").date()):
+                        _o = _tcp(_h, _ser[_i - 1])
+                    if _o is None:
+                        _o = float(_h.get("fut_oi_chg_pct") or 0)
+                    _p = float(_h.get("price_chg_pct") or 0)
+                    _k = "N" if abs(_o) < 2.0 or abs(_p) < 0.3 else ("LB" if _p > 0 else "SB") if _o > 0 else ("SC" if _p > 0 else "LU")
+                    _sig.append((_k, _o))
+                def _stat(k):
+                    run = 0
+                    for x, _ in reversed(_sig):
+                        if x != k:
+                            break
+                        run += 1
+                    days = sum(1 for x, _ in _sig if x == k)
+                    active = sum(1 for x, _ in _sig if x != "N")
+                    return {"consec": run, "days": days, "pct": round(days / active * 100) if active else 0,
+                            "oi": sum(o for x, o in _sig if x == k)}
+                if _sig:
+                    ac_lb, ac_sb = _stat("LB"), _stat("SB")
+                    consec_lb, consec_sb = ac_lb["consec"], ac_sb["consec"]
+                    latest_signal = {"LB": "LONG_BUILDUP", "SB": "SHORT_BUILDUP", "SC": "SHORT_COVERING", "LU": "LONG_UNWINDING"}.get(_sig[-1][0], "NEUTRAL")
+            except Exception as e:
+                print(f"[PI] {sym} near+next streak failed (stored labels used): {e}")
+
         # Volume context — today's FUT vol vs 5-day avg (reuses vol_sym_data already fetched)
         vol_data_for_sym = vol_sym_data.get(sym, [])
         today_vol_amt = None
@@ -553,6 +613,9 @@ def _get_positional_intelligence_uncached(min_consec: int = 0):
             signal = "LONG_BUILDUP" if consec_lb >= consec_sb else "SHORT_BUILDUP"
             consistency = lb_consistency if signal == "LONG_BUILDUP" else sb_consistency
             series_oi = series_lb_oi if signal == "LONG_BUILDUP" else series_sb_oi
+            _ac = ac_lb if signal == "LONG_BUILDUP" else ac_sb
+            if _ac:
+                consistency, series_oi = _ac["pct"], _ac["oi"]
 
             if min_consec == 0 or consec >= min_consec:
                 active_conviction.append({
@@ -561,8 +624,8 @@ def _get_positional_intelligence_uncached(min_consec: int = 0):
                     "consec_days": consec,
                     "consistency_pct": consistency,
                     "series_oi_pct": round(series_oi, 1),
-                    "lb_days": int(pi.get("lb_days") or 0),
-                    "sb_days": int(pi.get("sb_days") or 0),
+                    "lb_days": ac_lb["days"] if ac_lb else int(pi.get("lb_days") or 0),
+                    "sb_days": ac_sb["days"] if ac_sb else int(pi.get("sb_days") or 0),
                 })
 
         # ── Stealth Buildup ─────────────────────────────────────────────
@@ -801,6 +864,7 @@ def _get_positional_intelligence_uncached(min_consec: int = 0):
         "series_start": series_start,
         "total_trading_days": max((p.get("total_days", 0) for p in pi_data.values()), default=0),
         "date": today_str,
+        "expiry_hold": _hold,  # True = today's OI not final yet, "date" is the last confirmed day
         "rollover_week": _roll_window or _roll_n >= max(20, int(0.15 * max(len(SYMBOLS), 1))),
         "active_conviction": active_conviction,
         "stealth_all": stealth_all,

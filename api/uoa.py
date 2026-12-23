@@ -171,6 +171,9 @@ def get_uoa(date: str = None, strike_zone: str = "all"):
         # timing coincidence.
         ts_dt = datetime.fromisoformat(ts.replace('+00:00', '')).replace(tzinfo=timezone.utc)
         window_start = (ts_dt - timedelta(minutes=4)).isoformat()
+        # Dec 23 2026: captures are 5 min apart but drift by a few milliseconds. "30 minutes ago" often fell a hair BEFORE the
+        # real capture, the 4-minute window behind it was then empty, and the whole list went blank (22 of 45 updates on 23 Dec).
+        ts = (ts_dt + timedelta(seconds=30)).isoformat()
         rows = []
         for offset in range(0, 200000, 1000):
             batch = supabase.from_("oi_snapshots")\

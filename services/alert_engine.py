@@ -629,6 +629,8 @@ def _check_elite_tier_entry():
     from api.positional_intelligence import get_positional_intelligence
 
     data = get_positional_intelligence()
+    if isinstance(data, dict) and data.get("expiry_hold"):
+        return  # Dec 23 2026: expiry week, the list is the last confirmed day's, so nothing in it is a new entry today
     stealth = data.get("stealth_buildup", []) if isinstance(data, dict) else []
 
     for row in stealth:
@@ -705,12 +707,14 @@ def send_eod_digest():
             if r.get("tier") == "ELITE"
         })
         elite_line = f"Elite: {', '.join(elite_names[:10])}\n" if elite_names else ""
+        hold_line = "Expiry week: these are the last confirmed numbers. Today's final ones come after about 7:30 pm.\n" if data.get("expiry_hold") else ""
 
         text = (
             f"📊 *EOD Wrap — {data.get('date','')}*\n"
             f"Long Buildup: {summary.get('long_bias', 0)} · Short Buildup: {summary.get('short_bias', 0)}\n"
-            f"Stealth Buildup today: {summary.get('stealth_buildup', 0)} stocks\n"
+            f"Stealth Buildup: {summary.get('stealth_buildup', 0)} stocks\n"
             f"{elite_line}"
+            f"{hold_line}"
             f"_GreekNova · Informational only · candidate alert_"
         )
         send_telegram(text)
