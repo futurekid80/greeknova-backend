@@ -533,7 +533,7 @@ def _get_positional_intelligence_uncached(min_consec: int = 0):
                     if _o is None:
                         _o = float(_h.get("fut_oi_chg_pct") or 0)
                     _p = float(_h.get("price_chg_pct") or 0)
-                    _k = "N" if abs(_o) < 2.0 or abs(_p) < 0.3 else ("LB" if _p > 0 else "SB") if _o > 0 else ("SC" if _p > 0 else "LU")
+                    _k = "N" if (sym.upper(), str(_h["trade_date"])[:10]) in _ca_days or abs(_o) < 2.0 or abs(_p) < 0.3 else ("LB" if _p > 0 else "SB") if _o > 0 else ("SC" if _p > 0 else "LU")
                     _sig.append((_k, _o))
                 def _stat(k):
                     run = 0
@@ -773,7 +773,10 @@ def _get_positional_intelligence_uncached(min_consec: int = 0):
                 # (Oct 18 2026 decision). The futures open->close move hid overnight gaps: LTF 5 Nov was +5.65% on
                 # cash but +0.14% open->close, so a clear short covering never showed.
                 _raw_fut_price_chg = today_vol_row.get("price_chg_pct")
-                if vol_ratio >= 1.5 and _raw_fut_price_chg is not None:
+                # Dec 23 2026: volume before and after a split / bonus counts different-sized shares, so it can't be compared
+                _oldest = str(hist_rows[-1]["trade_date"])[:10] if hist_rows else today_str
+                _split = any(s == sym.upper() and _oldest < d <= today_str for (s, d) in _ca_days)
+                if vol_ratio >= 1.5 and _raw_fut_price_chg is not None and not _split:
                     fut_oi = float(today_vol_row.get("fut_oi_chg_pct") or 0)
                     _vb_basis = "near"
                     # Dec 23 2026: expiry week -> judge on near + next month OI together, like the rest of this page. On the near

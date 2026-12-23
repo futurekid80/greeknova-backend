@@ -198,6 +198,22 @@ def refresh_eod_caches(supabase):
     import pytz
     done = {}
     try:
+        # Dec 23 2026: Pulse and the other homepage feeds keep their own copy for up to 15 minutes, so Pulse still showed the
+        # inflated expiry-week OI (AXISBANK +57.8%) after the final file was in (+3.5%). Rebuild them here, before the rest.
+        import api.oi_pulse as _op
+        _op._pulse_cache = {}
+        _op._pulse_cache_time = 0
+        from utils import corp_action as _cact
+        _cact._cache["t"] = 0.0
+        import sys
+        _m = sys.modules.get("main") or sys.modules.get("__main__")
+        _w = list(getattr(_m, "_SHORT_CACHE_WARMERS", []) or [])
+        for _f1 in _w:
+            _f1()
+        done["homepage_feeds"] = f"rebuilt {len(_w)}"
+    except Exception as e:
+        done["homepage_feeds"] = f"error: {e}"
+    try:
         from api.positional_intelligence import clear_positional_intelligence_cache
         clear_positional_intelligence_cache(); done["positional_intelligence"] = "cleared"
     except Exception as e:

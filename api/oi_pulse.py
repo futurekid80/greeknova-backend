@@ -491,6 +491,12 @@ def _get_eod_pulse(supabase):
             cmp_map[r["symbol"]] = float(r["cmp"])
             seen.add(r["symbol"])
 
+    try:
+        from utils.corp_action import flagged_days
+        _ca_flags = flagged_days(supabase)
+    except Exception:
+        _ca_flags = frozenset()
+
     items = []
     for r in rows.data:
         sym = r["symbol"]
@@ -523,6 +529,8 @@ def _get_eod_pulse(supabase):
         if fut_oi_chg_combined is not None and (oi_chg > 0) != (fut_oi_chg_combined > 0):
             _sig_oi = fut_oi_chg_combined
         signal, label, color, bg, border = classify(_sig_oi, price_chg)
+        if (sym.upper(), str(last_trading_day)[:10]) in _ca_flags:  # split / bonus day: no buildup tag, same as every other page
+            signal, label, color, bg, border = classify(0, 0)
         today_vol = int(r.get("fut_vol") or 0)
         avg_vol = avg_vol_map.get(sym, 0)
         vol_ratio = round(today_vol / avg_vol, 2) if avg_vol > 0 else None
