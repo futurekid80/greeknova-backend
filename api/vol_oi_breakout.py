@@ -197,11 +197,20 @@ def _get_eod_from_summary(supabase, now_ist):
     for r in (hist.data or []):
         sym_hist[r["symbol"]].append((r.get("trade_date"), int(r.get("fut_vol") or 0)))
 
+    # Dec 23 2026: around a split / bonus the shares are a different size, so volume, OI and price can't be compared across it
+    try:
+        from utils.corp_action import flagged_days
+        _ca = flagged_days(supabase)
+    except Exception:
+        _ca = frozenset()
+
     signals = []
     for r in (rows.data or []):
         sym = r["symbol"]
         vol_today = int(r.get("fut_vol") or 0)
         recent5 = sorted(sym_hist[sym], key=lambda x: x[0], reverse=True)[:5]
+        if recent5 and any(s == sym.upper() and str(recent5[-1][0])[:10] < d <= trade_date for (s, d) in _ca):
+            continue
         hist_vols = [v for _, v in recent5]
         avg_5d = sum(hist_vols) / len(hist_vols) if hist_vols else 0
         vol_ratio = round(vol_today / avg_5d, 2) if avg_5d > 0 else 0

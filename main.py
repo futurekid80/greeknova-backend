@@ -1326,7 +1326,11 @@ def _short_cache(ttl_market: int = 60, ttl_closed: int = 600, max_stale_market: 
                 state["time"] = time.time()
                 return result
         wrapped.__name__ = fn.__name__
-        _SHORT_CACHE_WARMERS.append(lambda: (state.__setitem__("busy", True), _refresh()))
+        def _warm():
+            state["busy"] = True
+            _refresh()
+        _warm.feed = fn.__name__
+        _SHORT_CACHE_WARMERS.append(_warm)
         return wrapped
     return decorator
 

@@ -209,7 +209,8 @@ def refresh_eod_caches(supabase):
         _m = sys.modules.get("main") or sys.modules.get("__main__")
         _w = list(getattr(_m, "_SHORT_CACHE_WARMERS", []) or [])
         for _f1 in _w:
-            _f1()
+            if getattr(_f1, "feed", "") != "vol_oi_breakout_endpoint":  # that one is refreshed below, after its own rebuild
+                _f1()
         done["homepage_feeds"] = f"rebuilt {len(_w)}"
     except Exception as e:
         done["homepage_feeds"] = f"error: {e}"
@@ -243,6 +244,11 @@ def refresh_eod_caches(supabase):
             done["vol_oi_breakout"] = f"rebuilt {fresh['total']} signals for {fresh['date']}"
         else:
             done["vol_oi_breakout"] = "skipped (date mismatch)"
+        import sys as _sys
+        _m2 = _sys.modules.get("main") or _sys.modules.get("__main__")
+        for _f2 in list(getattr(_m2, "_SHORT_CACHE_WARMERS", []) or []):
+            if getattr(_f2, "feed", "") == "vol_oi_breakout_endpoint":
+                _f2()
     except Exception as e:
         done["vol_oi_breakout"] = f"error: {e}"
     try:
