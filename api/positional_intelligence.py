@@ -230,17 +230,23 @@ def _get_positional_intelligence_uncached(min_consec: int = 0):
     # ── 4. Get volume breakout data ───────────────────────────────────────
     vol_start = (today - timedelta(days=35)).isoformat()
     try:
-        vol_hist = supabase.from_("daily_oi_summary")\
-            .select("symbol, trade_date, fut_vol, fut_oi_chg_pct, price_chg_pct, fut_price_chg_pct, close_price")\
-            .gte("trade_date", vol_start)\
-            .lte("trade_date", today_str)\
-            .gt("fut_vol", 0)\
-            .order("trade_date", desc=False)\
-            .limit(5000)\
-            .execute()
         vol_sym_data = defaultdict(list)
-        for r in (vol_hist.data or []):
-            vol_sym_data[r["symbol"]].append(r)
+        _off = 0
+        while True:  # Dec 23 2026: read in pages; 35 days is now over 5,000 rows, so the newest day was cut off (blank Volume)
+            vol_hist = supabase.from_("daily_oi_summary")\
+                .select("symbol, trade_date, fut_vol, fut_oi_chg_pct, price_chg_pct, fut_price_chg_pct, close_price")\
+                .gte("trade_date", vol_start)\
+                .lte("trade_date", today_str)\
+                .gt("fut_vol", 0)\
+                .order("trade_date", desc=False)\
+                .order("symbol", desc=False)\
+                .range(_off, _off + 999)\
+                .execute()
+            for r in (vol_hist.data or []):
+                vol_sym_data[r["symbol"]].append(r)
+            if len(vol_hist.data or []) < 1000:
+                break
+            _off += 1000
     except Exception as e:
         print(f"[PI] Vol hist failed: {e}")
         vol_sym_data = defaultdict(list)
