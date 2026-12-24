@@ -306,6 +306,7 @@ def _get_eod_from_summary(supabase, now_ist):
             "vol_ratio":       vol_ratio,
             "signal_type":     sig_type,
             "signal_label":    sig_label,
+            "oi_basis":        "near_next" if rollover else "near",
             "price_context":   price_ctx["label"],
             "price_ctx_color": price_ctx["color"],
             "cpr_position":    None,
@@ -348,8 +349,12 @@ def get_vol_oi_breakout(supabase):
         # _get_eod_from_summary), measured on Railway at a consistent ~30s
         # per call. Compare against the actual resolved trade date instead.
         expected_date = _resolve_eod_trade_date(now_ist)
+        # Dec 24 2026: a copy worked out on the other basis (near month only vs near + next) is not reused either
+        want_basis = "near_next" if (_in_rollover_window(expected_date) or _in_rollover_window(now_ist.date())) else "near"
+        def _same_basis(c):
+            return all((x.get("oi_basis") or "near") == want_basis for x in (c.get("signals") or []))
         # Invalidate cache if stale date
-        if _breakout_cache.get("date") != expected_date:
+        if _breakout_cache.get("date") != expected_date or not _same_basis(_breakout_cache):
             _breakout_cache = {}
             _breakout_cache_time = 0.0
         # Check if today's snapshot exists in cache
@@ -357,8 +362,8 @@ def get_vol_oi_breakout(supabase):
             return dict(_breakout_cache, is_eod_snapshot=True)
         saved = _load_from_supabase(supabase)
         # Only serve saved data if it's from the expected trading day
-        if saved and saved.get("date") == expected_date:
-            saved["oi_basis"] = "near_next" if (_in_rollover_window(expected_date) or _in_rollover_window(now_ist.date())) else "near"
+        if saved and saved.get("date") == expected_date and _same_basis(saved):
+            saved["oi_basis"] = want_basis
             _breakout_cache = saved
             return saved
         # Today's data not yet saved — compute fresh from the fully-settled
