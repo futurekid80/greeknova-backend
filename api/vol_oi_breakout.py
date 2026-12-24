@@ -170,7 +170,29 @@ def _resolve_eod_trade_date(now_ist):
     # date itself, which saved an empty snapshot over Friday's signals.
     while check.weekday() >= 5:
         check -= timedelta(days=1)
+    # Dec 24 2026: expiry week -> stay on the last day confirmed by NSE's final files until today's are in, like Positional
+    if not is_market_hours():
+        try:
+            from utils.db import get_supabase
+            from utils.expiry_week import expiry_week_state
+            st = expiry_week_state(get_supabase(), use_cache=False)
+            if st.get("hold") and st.get("data_date") and st["data_date"] < check.isoformat():
+                return st["data_date"]
+        except Exception as e:
+            print(f"[VOL_OI_BREAKOUT] expiry-week check failed (no hold): {e}")
     return check.isoformat()
+
+def _in_rollover_window(day):
+    """True when `day` is in the last days before the monthly expiry, when positions move to the next month."""
+    try:
+        from services.fut_oi_final import ROLLOVER_DAYS
+        from api.positional_intelligence import _get_expiry_and_series
+        d = datetime.strptime(str(day)[:10], "%Y-%m-%d").date()
+        exp = datetime.strptime(str(_get_expiry_and_series(d)[0])[:10], "%Y-%m-%d").date()
+        return 0 <= (exp - d).days <= ROLLOVER_DAYS
+    except Exception as e:
+        print(f"[VOL_OI_BREAKOUT] rollover check failed (near month used): {e}")
+        return False
 
 def _get_eod_from_summary(supabase, now_ist):
     """Fallback: compute Vol+OI breakout from daily_oi_summary when cache is stale."""
@@ -178,20 +200,32 @@ def _get_eod_from_summary(supabase, now_ist):
     trade_date = _resolve_eod_trade_date(now_ist)
 
     rows = supabase.from_("daily_oi_summary")\
-        .select("symbol, fut_vol, oi_chg_pct, fut_oi_chg_pct, price_chg_pct, fut_price_chg_pct, close_price")\
+        .select("symbol, fut_vol, oi_chg_pct, fut_oi_chg_pct, fut_oi_chg_pct_next, fut_oi_close, fut_oi_close_next, price_chg_pct, fut_price_chg_pct, close_price")\
         .eq("trade_date", trade_date)\
         .gt("fut_vol", 0)\
         .limit(500)\
         .execute()
 
-    hist_start = (now_ist.date() - timedelta(days=35)).isoformat()
+    # Dec 24 2026: only the last 5 sessions are used; 35 days had grown past the 5,000-row limit and could lose recent days
+    hist_start = (now_ist.date() - timedelta(days=18)).isoformat()
     hist = supabase.from_("daily_oi_summary")\
-        .select("symbol, trade_date, fut_vol")\
+        .select("symbol, trade_date, fut_vol, fut_oi_close, fut_oi_close_next")\
         .gte("trade_date", hist_start)\
         .lt("trade_date", trade_date)\
         .gt("fut_vol", 0)\
         .limit(5000)\
         .execute()
+
+    # Dec 24 2026: expiry week -> near + next month OI together. On the near month alone every stock reads Short Covering or
+    # Long Unwinding, which is only rollover (AXISBANK 23 Dec: near -39%, both months +3.5%).
+    from utils.oi_math import combined_oi_pct, is_real_expiry_day, totals_change_pct
+    rollover = _in_rollover_window(trade_date) or _in_rollover_window(now_ist.date())  # same rule as Positional
+    expiry_day = rollover and is_real_expiry_day(datetime.strptime(trade_date, "%Y-%m-%d").date())
+    last_row = {}
+    for r in (hist.data or []):
+        p = last_row.get(r["symbol"])
+        if p is None or str(r["trade_date"]) > str(p["trade_date"]):
+            last_row[r["symbol"]] = r
 
     sym_hist = defaultdict(list)
     for r in (hist.data or []):
@@ -217,7 +251,13 @@ def _get_eod_from_summary(supabase, now_ist):
         if vol_ratio < 1.5:
             continue
         fut_oi_chg = float(r.get("fut_oi_chg_pct") or 0)
-        using_fut_oi = fut_oi_chg != 0
+        if rollover:
+            comb = totals_change_pct(r, last_row[sym]) if (expiry_day and sym in last_row) else None
+            if comb is None:
+                comb = combined_oi_pct(r.get("fut_oi_close"), r.get("fut_oi_chg_pct"), r.get("fut_oi_close_next"), r.get("fut_oi_chg_pct_next"))
+            if comb is not None:
+                fut_oi_chg = comb
+        using_fut_oi = fut_oi_chg != 0 or rollover
         oi_chg = round(fut_oi_chg if using_fut_oi else float(r.get("oi_chg_pct") or 0), 2)
         if abs(oi_chg) < 2.0:
             continue
@@ -280,6 +320,7 @@ def _get_eod_from_summary(supabase, now_ist):
         "total":           len(signals),
         "date":            trade_date,
         "is_eod_snapshot": True,
+        "oi_basis":        "near_next" if rollover else "near",
     }
 
 def get_vol_oi_breakout(supabase):
@@ -317,6 +358,7 @@ def get_vol_oi_breakout(supabase):
         saved = _load_from_supabase(supabase)
         # Only serve saved data if it's from the expected trading day
         if saved and saved.get("date") == expected_date:
+            saved["oi_basis"] = "near_next" if (_in_rollover_window(expected_date) or _in_rollover_window(now_ist.date())) else "near"
             _breakout_cache = saved
             return saved
         # Today's data not yet saved — compute fresh from the fully-settled
