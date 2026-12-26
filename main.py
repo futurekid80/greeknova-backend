@@ -92,6 +92,7 @@ def run_full_capture():
                     _last_cmp[sym] = float(price)
         except Exception as e: print(f"  ⚠️ Index CMP: {e}")
 
+        time.sleep(1.05)  # Kite allows one quote call a second
         try:
             stk_quotes = kite.quote(list(STOCK_NSE_MAP.values()))
             for sym, key in STOCK_NSE_MAP.items():
@@ -118,96 +119,22 @@ def run_full_capture():
         except Exception as e:
             print(f"  ⚠️ BFO instruments fetch failed (SENSEX capture skipped this cycle): {e}")
 
+        # Dec 26 2026: work out every contract first, then read them ~400 at a time (was one call per symbol).
+        from services.capture_quotes import select_contracts, quote_key, quote_in_bundles, build_records
+        by_name = {}
+        for i in instruments:
+            by_name.setdefault(i["name"], []).append(i)
+        plan = []
         for symbol in INDICES + TOP30:
-            is_index = symbol in INDICES
-            limit = 50 if is_index else 20
-            half  = limit // 2
-
-            found = [i for i in instruments if i["name"] == symbol and i["instrument_type"] in ["CE","PE","FUT"]]
-            if not found: continue
-
-            # Separate FUT instruments — always include them, no ATM filtering needed
-            fut_instruments = [i for i in found if i["instrument_type"] == "FUT"]
-            found = [i for i in found if i["instrument_type"] != "FUT"]
-
-            expiries = sorted(set(i["expiry"] for i in found))
-            fut_expiries = sorted(set(i["expiry"] for i in fut_instruments))
-            num_expiries = 3 if is_index else 2
-
-            # BUG FIX (Aug 31 2026): was expiries[:num_expiries] -- a naive
-            # nearest-N-by-date slice. For an index with several weekly
-            # expiries ahead of the monthly (e.g. NIFTY with 3 weeklies
-            # before its Sep-29 monthly), this silently pushed the monthly
-            # expiry's OPTIONS out of the captured set entirely -- only its
-            # FUTURES contract got captured (via fut_expiries below, which
-            # only ever contains monthly dates), so OI Profile and anything
-            # else requesting the monthly expiry's options got "No strike
-            # data" even though the expiry itself showed up as selectable
-            # (a row existed for it, just the lone FUT row). fut_expiries[0]
-            # is always the nearest monthly (futures have no weeklies), so
-            # it's now explicitly included even when it falls outside the
-            # naive nearest-N-by-date options slice.
-            selected_expiries = list(expiries[:num_expiries])
-            if is_index and fut_expiries:
-                nearest_monthly = fut_expiries[0]
-                if nearest_monthly in expiries and nearest_monthly not in selected_expiries:
-                    selected_expiries.append(nearest_monthly)
-
-            current_price = _last_cmp.get(symbol, 0)
-
-            nearest = []
-            for exp in selected_expiries:
-                exp_instruments = [i for i in found if i["expiry"] == exp]
-                if not exp_instruments:
-                    continue
-
-                if current_price > 0:
-                    exp_instruments.sort(key=lambda i: i["strike"])
-                    strikes_sorted = sorted(set(i["strike"] for i in exp_instruments))
-                    atm_strike = min(strikes_sorted, key=lambda s: abs(s - current_price))
-                    atm_idx = strikes_sorted.index(atm_strike)
-                    lower_idx = max(0, atm_idx - half)
-                    upper_idx = min(len(strikes_sorted) - 1, atm_idx + half)
-                    selected_strikes = set(strikes_sorted[lower_idx:upper_idx + 1])
-                    selected = [i for i in exp_instruments if i["strike"] in selected_strikes]
-                else:
-                    exp_instruments.sort(key=lambda i: i["strike"])
-                    mid = len(exp_instruments) // 2
-                    selected = exp_instruments[max(0, mid - half): mid + half]
-
-                nearest.extend(selected)
-
             try:
-                # Add FUT instruments for nearest expiries
-                for exp in fut_expiries[:num_expiries]:
-                    nearest.extend([i for i in fut_instruments if i["expiry"] == exp])
-                # BUG FIX (Oct 2026): was a hardcoded "NFO:" prefix, which
-                # silently produced zero matches for SENSEX (its contracts
-                # quote as "BFO:SENSEX..."). Each instrument dict already
-                # carries its own correct exchange (from whichever of the
-                # NFO/BFO dumps above it came from), so use that instead of
-                # assuming NFO for everything.
-                quotes = kite.quote([f"{i['exchange']}:{i['tradingsymbol']}" for i in nearest])
-                for inst in nearest:
-                    key = f"{inst['exchange']}:{inst['tradingsymbol']}"
-                    if key in quotes:
-                        q = quotes[key]
-                        records.append({
-                        "timestamp":       timestamp,
-                        "symbol":          symbol,
-                        "tradingsymbol":   inst["tradingsymbol"],
-                        "strike":          float(inst["strike"]) if inst["instrument_type"] != "FUT" else 0.0,
-                        "option_type":     inst["instrument_type"],
-                        "expiry":          inst["expiry"].isoformat(),
-                        "oi":              int(q.get("oi", 0)),
-                        "oi_day_high":     int(q.get("oi_day_high", 0)),
-                        "volume":          int(q.get("volume", 0)),
-                        "last_price":      float(q.get("last_price", 0)),
-                        "is_index":        is_index,
-                    })
-                time.sleep(0.3)
+                contracts = select_contracts(by_name.get(symbol, []), symbol, symbol in INDICES, _last_cmp.get(symbol, 0))
+                if contracts:
+                    plan.append((symbol, symbol in INDICES, contracts))
             except Exception as e:
                 print(f"  ❌ {symbol}: {e}")
+        quotes, unread, n_calls = quote_in_bundles(kite, [quote_key(i) for _, _, cs in plan for i in cs])
+        records, left_out = build_records(plan, quotes, unread, timestamp)
+        print(f"  {n_calls} quote calls for {sum(len(p[2]) for p in plan)} contracts" + (f"; left out: {', '.join(left_out)}" if left_out else ""))
 
         if records:
             # FIX (Sep 26 2026): every scanner picks "the latest snapshot" by
