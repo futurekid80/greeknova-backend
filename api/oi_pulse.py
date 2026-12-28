@@ -637,6 +637,13 @@ def _compute_oi_pulse(supabase):
     # checked against whether it's genuine or just rollover.
     fut_oi_old_next = fetch_fut_oi_next_for_timestamp(supabase, ts_old)
     fut_oi_new_next = fetch_fut_oi_next_for_timestamp(supabase, ts_new)
+    # Dec 28 2026: on an approved split / bonus day yesterday's OI is still counted in old shares
+    from services.corp_actions import day_factors
+    _split = day_factors(supabase, active_date)
+    for _s, _f in _split.items():
+        for _m in (fut_oi_old, fut_oi_old_next):
+            if _s in _m:
+                _m[_s] = _m[_s] * _f
 
     # Step 3a-2: Live volume + 5-day average, for Vol Surge Leaders
     fut_vol_new = fetch_fut_volume_for_timestamp(supabase, ts_new)

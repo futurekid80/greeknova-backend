@@ -53,6 +53,10 @@ def run_fut_oi_check(sb=None):
             if not bts:
                 return 0
             _S["base"] = _fut_rows_at(sb, bts)
+            from services.corp_actions import day_factors
+            for _s, _f in day_factors(sb, day).items():  # yesterday's OI in today's share size
+                if _s in _S["base"]:
+                    _S["base"][_s] = {e: v * _f for e, v in _S["base"][_s].items()}
             pxs = {}
             last = sb.from_("daily_oi_summary").select("trade_date").lt("trade_date", day).order("trade_date", desc=True).limit(1).execute().data
             if last:
