@@ -153,6 +153,7 @@ def get_rollover(supabase):
     curr_expiry, next_expiry, prev_curr_expiry, prev_next_expiry, prev_bench_date = \
         _get_real_rollover_expiries(supabase, _ref_date)
 
+    latest_ts = None
     # ── 1. Today's OI for both expiries ───────────────────────────────────────
     try:
         # Get latest timestamp first
@@ -230,44 +231,51 @@ def get_rollover(supabase):
     except Exception as e:
         print(f"[ROLLOVER] EOD override failed, keeping snapshot data: {e}")
 
-    # ── 2. Previous series benchmark OI (same days-to-expiry, final EOD) ──────
-    # Nov 23 2026 audit: the old archive lookup used the calendar "last
-    # Tuesday" (Nov 24) as the prev series' next expiry -- the real one is Nov
-    # 23 -- and the archive table is too big to query reliably, so every
-    # symbol showed a 0% benchmark ("Faster than last series" for all).
-    # daily_oi_summary has final near/next OI per day: pick the date with the
-    # same number of trading days before the previous expiry.
-    prev_curr = {}
-    prev_next = {}
+    # ── 2. "vs last series": two CLOSES at the same distance from expiry ───────
+    # Dec 28 2026: this used to set the running session's half-finished rollover against last series' final close for the same
+    # day, so nearly every stock read "Slower" until the evening. Now both sides are final closes: today's once NSE's final OI
+    # file is in, until then the last confirmed day (vs_date), against last series on the day with the same trading days left.
+    from datetime import date as _date
+    vs_date, cmp_oi, prev_curr, prev_next = None, {}, {}, {}
+    def _closes(day):
+        rows = supabase.from_("daily_oi_summary").select("symbol, fut_oi_close, fut_oi_close_next, close_price")\
+            .eq("trade_date", day).limit(1000).execute().data or []
+        return {r["symbol"]: r for r in rows}
+    def _pair(r):
+        return (int(r["fut_oi_close"]), int(r["fut_oi_close_next"])) if (r.get("fut_oi_close") or 0) > 0 and (r.get("fut_oi_close_next") or 0) > 0 else None
+    prev_day_rows, prev_day = {}, None
     try:
-        from datetime import date as _date
-        _dte = _trading_days_to(_ref_date, _date.fromisoformat(curr_expiry))
-        d_res = supabase.from_("daily_oi_summary")\
-            .select("trade_date")\
-            .eq("symbol", "NIFTY")\
-            .lte("trade_date", prev_curr_expiry)\
-            .order("trade_date", desc=True)\
-            .limit(40)\
-            .execute()
+        from utils.expiry_week import _marker
+        d_res = supabase.from_("daily_oi_summary").select("trade_date").eq("symbol", "NIFTY")\
+            .lte("trade_date", last_trading_date).order("trade_date", desc=True).limit(70).execute()
         dates = [str(r["trade_date"])[:10] for r in (d_res.data or [])]
-        if dates:
-            # same number of trading days before the previous expiry
-            bench_idx = min(_dte, len(dates) - 1)
-            prev_bench_date = dates[bench_idx]
-            pr = supabase.from_("daily_oi_summary")\
-                .select("symbol, fut_oi_close, fut_oi_close_next")\
-                .eq("trade_date", prev_bench_date)\
-                .limit(1000)\
-                .execute().data or []
-            for r in pr:
-                if (r.get("fut_oi_close") or 0) > 0 and (r.get("fut_oi_close_next") or 0) > 0:
-                    prev_curr[r["symbol"]] = int(r["fut_oi_close"])
-                    prev_next[r["symbol"]] = int(r["fut_oi_close_next"])
-            print(f"[ROLLOVER] Benchmark {prev_bench_date}: {len(prev_curr)} symbols")
+        earlier = [d for d in dates if d < last_trading_date]
+        prev_day = earlier[0] if earlier else None
+        prev_day_rows = _closes(prev_day) if prev_day else {}
+        _fin = _marker(supabase, "fut_oi_final")
+        if last_trading_date in dates and _fin and _fin.isoformat() >= last_trading_date:
+            vs_date = last_trading_date
+        elif prev_day and prev_day > prev_curr_expiry:  # a close from before this series began says nothing about its rollover
+            vs_date = prev_day
+        if vs_date:
+            left = _trading_days_to(_date.fromisoformat(vs_date), _date.fromisoformat(curr_expiry))
+            old = [d for d in dates if d <= prev_curr_expiry]
+            if left < len(old):
+                prev_bench_date = old[left]
+                this_rows = prev_day_rows if vs_date == prev_day else _closes(vs_date)
+                cmp_oi = {k: p for k, r in this_rows.items() if (p := _pair(r))}
+                for k, r in _closes(prev_bench_date).items():
+                    p = _pair(r)
+                    if p:
+                        prev_curr[k], prev_next[k] = p
+            else:
+                vs_date = None
+        print(f"[ROLLOVER] vs last series: {vs_date} against {prev_bench_date}, {len(prev_curr)} symbols")
     except Exception as e:
+        vs_date = None
         print(f"[ROLLOVER] Benchmark fetch failed: {e}")
 
-    # ── 3. Daily OI summary for price change (signal direction) ───────────────
+    # ── 3. Price change and futures signal ────────────────────────────────────
     try:
         sig_res = supabase.from_("daily_oi_summary")\
             .select("symbol, fut_signal, price_chg_pct, close_price")\
@@ -275,8 +283,35 @@ def get_rollover(supabase):
             .limit(500)\
             .execute()
         sig_map = {r["symbol"]: r for r in (sig_res.data or [])}
-    except:
+    except Exception:
         sig_map = {}
+
+    # Dec 28 2026: the end-of-day row only exists after 4:45 pm, so through every session the page showed 0.00% and "Flat" for
+    # all stocks. Until it is there: latest captured price and near + next month OI against the previous close, as on Pulse.
+    if not sig_map and prev_day_rows and latest_ts:
+        try:
+            from api.oi_pulse import classify
+            from utils.corp_action import flagged_days
+            from utils.oi_math import pct_vs_base, prev_close_baselines
+            flagged = flagged_days(supabase)
+            spot = {r["symbol"]: float(r["cmp"]) for r in (supabase.from_("cmp_prices").select("symbol, cmp")
+                    .eq("timestamp", latest_ts).limit(1000).execute().data or []) if r.get("cmp")}
+            rolled = prev_day <= prev_curr_expiry  # yesterday's near month has expired
+            for sym in set(sym_curr) & set(sym_next):
+                old_row = prev_day_rows.get(sym)
+                if not old_row or (sym, last_trading_date) in flagged:
+                    continue
+                chg = pct_vs_base(spot.get(sym), old_row.get("close_price"))
+                if chg is None:
+                    continue
+                near0, next0 = prev_close_baselines(old_row, rolled)
+                if next0:
+                    oi_chg = pct_vs_base(sym_curr[sym]["oi"] + sym_next[sym]["oi"], float(near0 or 0) + float(next0))
+                else:
+                    oi_chg = pct_vs_base(sym_curr[sym]["oi"], near0)
+                sig_map[sym] = {"price_chg_pct": chg, "fut_signal": classify(oi_chg, chg)[0] if oi_chg is not None else ""}
+        except Exception as e:
+            print(f"[ROLLOVER] live price/signal failed: {e}")
 
     # ── 4. Compute rollover metrics ───────────────────────────────────────────
     all_syms = set(sym_curr.keys()) & set(sym_next.keys())
@@ -286,6 +321,8 @@ def get_rollover(supabase):
     total_next_oi = 0
     total_prev_curr = 0
     total_prev_next = 0
+    total_cmp_curr = 0
+    total_cmp_next = 0
 
     for sym in all_syms:
         curr_oi = sym_curr[sym]["oi"]
@@ -303,16 +340,22 @@ def get_rollover(supabase):
         pn = prev_next.get(sym, 0)
         prev_total = pc + pn
         prev_rollover_pct = round(pn / prev_total * 100, 1) if prev_total > 0 else None
-        vs_prev = round(rollover_pct - prev_rollover_pct, 1) if prev_rollover_pct is not None else None
+        cc, cn = cmp_oi.get(sym, (0, 0))
+        cmp_pct = round(cn / (cc + cn) * 100, 1) if cc + cn > 0 else None
+        vs_prev = round(cmp_pct - prev_rollover_pct, 1) if prev_rollover_pct is not None and cmp_pct is not None else None
 
         # Signal direction
         sig_data = sig_map.get(sym, {})
         fut_signal = sig_data.get("fut_signal") or ""
-        price_chg  = float(sig_data.get("price_chg_pct") or 0)
+        price_chg  = float(sig_data["price_chg_pct"]) if sig_data.get("price_chg_pct") is not None else None
 
         # Rollover signal logic
         if rollover_pct >= 15:
-            if fut_signal in ("LONG_BUILDUP", "SHORT_COVERING") or price_chg >= 0.3:
+            if price_chg is None:  # no price: say so, never "flat"
+                roll_signal = "NO_DATA"
+                roll_label  = "No price data"
+                roll_color  = "gray"
+            elif fut_signal in ("LONG_BUILDUP", "SHORT_COVERING") or price_chg >= 0.3:
                 roll_signal = "BULLISH_ROLL"
                 roll_label  = "Bullish Roll"
                 roll_color  = "emerald"
@@ -345,8 +388,11 @@ def get_rollover(supabase):
 
         total_curr_oi += curr_oi
         total_next_oi += next_oi
-        if pc: total_prev_curr += pc
-        if pn: total_prev_next += pn
+        if vs_prev is not None:  # same stocks on both sides
+            total_prev_curr += pc
+            total_prev_next += pn
+            total_cmp_curr += cc
+            total_cmp_next += cn
 
         results.append({
             "symbol":            sym,
@@ -354,13 +400,14 @@ def get_rollover(supabase):
             "next_oi":           next_oi,
             "rollover_pct":      rollover_pct,
             "prev_rollover_pct": prev_rollover_pct,
+            "vs_rollover_pct":   cmp_pct,
             "vs_prev":           vs_prev,
             "roll_signal":       roll_signal,
             "roll_label":        roll_label,
             "roll_color":        roll_color,
             "speed_label":       speed_label,
             "price":             price,
-            "price_chg_pct":     round(price_chg, 2),
+            "price_chg_pct":     round(price_chg, 2) if price_chg is not None else None,
             "fut_signal":        fut_signal,
         })
 
@@ -373,6 +420,9 @@ def get_rollover(supabase):
 
     prev_mkt_total = total_prev_curr + total_prev_next
     prev_mkt_rollover_pct = round(total_prev_next / prev_mkt_total * 100, 1) if prev_mkt_total > 0 else None
+
+    cmp_mkt_total = total_cmp_curr + total_cmp_next
+    vs_market = round(total_cmp_next / cmp_mkt_total * 100, 1) if cmp_mkt_total > 0 else None
 
     # Days to expiry
     # BUG FIX (Oct 26 2026): expiry_date was a hardcoded literal
@@ -401,7 +451,11 @@ def get_rollover(supabase):
         "dte":                  dte,
         "market_rollover_pct":  mkt_rollover_pct,
         "prev_market_rollover": prev_mkt_rollover_pct,
-        "vs_prev_market":       round(mkt_rollover_pct - prev_mkt_rollover_pct, 1) if prev_mkt_rollover_pct else None,
+        "vs_market_rollover":   vs_market,
+        "vs_prev_market":       round(vs_market - prev_mkt_rollover_pct, 1) if prev_mkt_rollover_pct is not None and vs_market is not None else None,
+        "vs_date":              vs_date,           # the close that "vs last series" compares
+        "data_date":            last_trading_date,
+        "is_final":             vs_date == last_trading_date,
         "total_curr_oi":        total_curr_oi,
         "total_next_oi":        total_next_oi,
         "signal_counts":        signal_counts,
