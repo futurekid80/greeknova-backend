@@ -181,6 +181,9 @@ def get_hourly_adx_map(supabase, symbols: list = None, lookback_days: int = 15) 
         print(f"[ADX Hourly] Fetch failed: {e}")
         return {}
 
+    from utils.corp_action import split_adjust, split_factors
+    _splits = split_factors(supabase)
+
     # Bucket into hourly bars per symbol, in IST
     buckets: dict = {}  # (symbol, hour_bucket_iso) -> list of prices in order
     for r in rows_res:
@@ -191,7 +194,7 @@ def get_hourly_adx_map(supabase, symbols: list = None, lookback_days: int = 15) 
         ts = datetime.fromisoformat(r["timestamp"].replace("Z", "+00:00")).astimezone(ist)
         hour_bucket = ts.replace(minute=0, second=0, microsecond=0)
         key = (sym, hour_bucket.isoformat())
-        buckets.setdefault(key, []).append(float(cmp_val))
+        buckets.setdefault(key, []).append(split_adjust(float(cmp_val), r["timestamp"][:10], _splits.get(sym)))
 
     # Build per-symbol hourly OHLC bar series
     sym_bars: dict = {}

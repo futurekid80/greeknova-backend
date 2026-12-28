@@ -97,7 +97,7 @@ def _get_net_delta_map(supabase):
             .select("symbol, option_type, strike, oi") \
             .eq("timestamp", latest_ts) \
             .in_("option_type", ["CE", "PE"]) \
-            .limit(10000).execute()
+            .limit(40000).execute()  # one capture is ~19,200 option rows
 
         sym_options: dict = {}
         for r in (options_res.data or []):

@@ -211,9 +211,20 @@ def _check_snapshot_close(sb, today):
     return OK, f"last live snapshot {ts:%H:%M} IST"
 
 
+def _check_pages(sb, today, when="evening"):
+    from services.page_check import run_page_check
+    return run_page_check(sb, today, when)
+
+
+def _check_expiry_rehearsal(sb, today):
+    from services.expiry_rehearsal import run_expiry_rehearsal
+    return run_expiry_rehearsal(sb, today)
+
+
 EVENING = [("final_oi_written", _check_final_oi_written), ("oi_matches_nse", _check_oi_matches_nse), ("oi_audit", _check_oi_audit),
            ("summary_rows", _check_summary_rows), ("symbol_gaps", _check_symbol_gaps), ("sectors", _check_sectors), ("bars", _check_bars), ("official_prices", _check_official_prices), ("bars_final", _check_bars_final),
-           ("pcr_daily", _check_pcr_daily), ("snapshot_close", _check_snapshot_close)]
+           ("pcr_daily", _check_pcr_daily), ("snapshot_close", _check_snapshot_close),
+           ("pages", _check_pages), ("expiry_rehearsal", _check_expiry_rehearsal)]
 
 
 # ---------------------------------------------------------------- morning / live checks
@@ -272,6 +283,8 @@ def _check_pcr_live(sb, today):
 
 
 MORNING = [("heal_job", _check_heal_job), ("official_prices", _check_official_prices_prev), ("oi_audit", _check_oi_audit_prev), ("kite_session", _check_kite_session)]
+# Dec 28 2026: what members see before the open; 9:05 corrects and re-checks the stored data, this looks at the pages after it
+PREOPEN = [("pages_morning", lambda sb, today: _check_pages(sb, today, "morning"))]
 LIVE = [("live_snapshots", _check_live_snapshots), ("pcr_live", _check_pcr_live)]
 
 
@@ -284,7 +297,7 @@ def run_data_quality(supabase, kind="evening", notify=True, force=False):
         if not force:
             return {"skipped": "not a trading day"}
         today = get_prev_trading_day(today)
-    checks = {"evening": EVENING, "morning": MORNING, "live": LIVE}[kind]
+    checks = {"evening": EVENING, "morning": MORNING, "preopen": PREOPEN, "live": LIVE}[kind]
     if kind in ("evening", "morning") and not force:
         # Dec 22 2026: correct first, then verify. A rebuild after a restart would otherwise bring the 15:36 price back.
         try:
@@ -293,6 +306,13 @@ def run_data_quality(supabase, kind="evening", notify=True, force=False):
             print(f"[official_close_sync] before {kind} check: {sync_official_close(supabase, _d.isoformat())}")
         except Exception as e:
             print(f"[official_close_sync] before {kind} check failed: {e}")
+        try:
+            from services.corp_actions import finalize_ex_day
+            _x = finalize_ex_day(supabase, _d.isoformat())
+            if _x:
+                print(f"[corp_actions] split day {_d}: {_x}")
+        except Exception as e:
+            print(f"[corp_actions] split day not finished: {e}")
     results = []
     for name, fn in checks:
         try:

@@ -844,14 +844,30 @@ async def lifespan(app: FastAPI):
         _run_lot_size_refresh_job, "cron", hour=8, minute=40, timezone="Asia/Kolkata",
         id="lot_size_refresh", next_run_time=_lot_job_now.now()
     )
+    def _run_cpr_eod(kind):
+        # Dec 28 2026: this also ran on market holidays and wrote our own 5-minute prices over the levels already corrected to NSE's
+        # official close (25 Dec: 203 stocks). On a holiday it now only fills in levels that are missing.
+        from api import cpr as _c
+        from utils.market_calendar import get_next_trading_day, is_trading_day, today_ist
+        table = "cpr_levels" if kind == "daily" else "cpr_levels_weekly"
+        try:
+            d = today_ist()
+            if not is_trading_day(d):
+                nxt = get_next_trading_day(d).isoformat()
+                have = get_supabase().from_(table).select("symbol").eq("trade_date", nxt).limit(500).execute().data or []
+                if len({x["symbol"] for x in have}) >= 200:
+                    print(f"[CPR] {d} is not a trading day; {kind} levels for {nxt} are kept")
+                    return
+        except Exception as e:
+            print(f"[CPR] holiday check failed ({e}); continuing")
+        _c.compute_and_store_cpr() if kind == "daily" else _c.compute_and_store_weekly_monthly_cpr()
+
     scheduler.add_job(
-        lambda: __import__('api.cpr', fromlist=['compute_and_store_cpr']).compute_and_store_cpr(),
-        "cron", hour=16, minute=45, timezone="Asia/Kolkata", id="eod_cpr_compute",
+        _run_cpr_eod, "cron", args=["daily"], hour=16, minute=45, timezone="Asia/Kolkata", id="eod_cpr_compute",
         misfire_grace_time=600
     )
     scheduler.add_job(
-        lambda: __import__('api.cpr', fromlist=['compute_and_store_weekly_monthly_cpr']).compute_and_store_weekly_monthly_cpr(),
-        "cron", hour=16, minute=50, timezone="Asia/Kolkata", id="weekly_monthly_cpr_compute",
+        _run_cpr_eod, "cron", args=["weekly"], hour=16, minute=50, timezone="Asia/Kolkata", id="weekly_monthly_cpr_compute",
         misfire_grace_time=600
     )
     scheduler.add_job(keepalive_ping, "interval", minutes=10, id="keepalive")
@@ -944,9 +960,22 @@ async def lifespan(app: FastAPI):
             run_data_quality(_gs5(), kind=kind)
         except Exception as e:
             print(f"[data_quality] {kind} run failed: {e}")
-    for _k, _h, _m in (("evening", 20, 45), ("morning", 9, 5), ("live", 9, 45)):
+    for _k, _h, _m in (("evening", 20, 45), ("morning", 9, 5), ("preopen", 9, 8), ("live", 9, 45)):
         scheduler.add_job(_run_data_quality, "cron", args=[_k], hour=_h, minute=_m, timezone="Asia/Kolkata",
                           id=f"data_quality_{_k}", misfire_grace_time=900)
+
+    def _run_split_check():
+        # Dec 28 2026: after the pre-open Zerodha's previous close is on the exchange's new share size; three tries, one message per stock.
+        try:
+            from utils.market_calendar import is_trading_day, today_ist
+            if is_trading_day(today_ist()):
+                from services.corp_actions import detect
+                from services.kite_auth import get_kite_client
+                detect(get_supabase(), get_kite_client(), today_ist())
+        except Exception as e:
+            print(f"[corp_actions] check failed: {e}")
+    for _h, _m in ((9, 10), (9, 18), (9, 32)):
+        scheduler.add_job(_run_split_check, "cron", hour=_h, minute=_m, timezone="Asia/Kolkata", id=f"split_check_{_h}{_m}", misfire_grace_time=300)
 
     def _run_sector_index_eod():
         try:
@@ -1185,6 +1214,19 @@ async def lifespan(app: FastAPI):
         except Exception as _e:
             print(f"[warmup] uoa failed: {_e}")
         print("[warmup] homepage caches warmed")
+        # Dec 28 2026: after a restart outside market hours, look once at what the pages show. Log only, no Telegram.
+        try:
+            from utils.market_calendar import get_prev_trading_day, is_trading_day, today_ist
+            from datetime import datetime as _dw, timedelta as _tw, timezone as _zw
+            _n = _dw.now(_zw.utc) + _tw(minutes=330)
+            _open = is_trading_day(today_ist())
+            if not _open or _n.hour >= 20 or _n.hour < 8:
+                from services.page_check import run_page_check
+                _day = today_ist() if _open else get_prev_trading_day(today_ist())
+                _st, _de = run_page_check(get_supabase(), _day, "evening" if not _open or _n.hour >= 20 else "morning")
+                print(f"[page_check] after restart: {_st} - {_de}")
+        except Exception as _e:
+            print(f"[page_check] after restart failed: {_e}")
     import threading as _th_warm
     _th_warm.Thread(target=_warm_homepage_caches, daemon=True).start()
     yield
@@ -4997,6 +5039,24 @@ def first_hour_breakout_scan():
         return get_first_hour_breakout_scan(get_supabase(), SYMBOLS)
     except Exception as e:
         return {"status": "error", "detail": str(e)}
+
+@app.get("/public/corp-action/{token}")
+def corp_action_page(token: str):
+    """Review page for one possible split / bonus. Opened from the owner's Telegram link; looking at it changes nothing."""
+    from fastapi.responses import HTMLResponse
+    from services.corp_actions import page
+    code, body = page(get_supabase(), token)
+    return HTMLResponse(body, status_code=code, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+
+
+@app.post("/public/corp-action/{token}")
+def corp_action_decide(token: str, do: str = ""):
+    from fastapi.responses import HTMLResponse
+    from services.corp_actions import decide
+    import threading
+    code, body = decide(get_supabase(), token, do, background=lambda fn: threading.Thread(target=fn, daemon=True).start())
+    return HTMLResponse(body, status_code=code, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+
 
 @app.get("/public/landing-highlights")
 def public_landing_highlights(response: Response):

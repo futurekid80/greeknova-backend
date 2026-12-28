@@ -219,12 +219,14 @@ def get_confluence():
     momentum_signals = []
     try:
         # Fetch ALL of today's CMP snapshots for all symbols
-        cmp_today = supabase.from_("cmp_prices")\
-            .select("symbol, cmp, timestamp")\
-            .gte("timestamp", today + "T00:00:00+00:00")\
-            .order("timestamp", desc=False)\
-            .limit(5000)\
-            .execute().data or []
+        from utils.day_edges import day_edge_timestamps  # only the open and the latest price are used
+        _edges = day_edge_timestamps(supabase, today + "T00:00:00+00:00")
+        cmp_today = (supabase.from_("cmp_prices")
+            .select("symbol, cmp, timestamp")
+            .in_("timestamp", _edges)
+            .order("timestamp", desc=False)
+            .limit(5000)
+            .execute().data or []) if _edges else []
 
         # Group by symbol — ascending order so first = open, last = latest
         cmp_by_symbol: dict = defaultdict(list)

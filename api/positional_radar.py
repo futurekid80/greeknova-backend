@@ -145,35 +145,20 @@ def get_today_fut_signals(supabase, today_str: str) -> dict:
     fut_signals = {}
     try:
         # Get all today's FUT snapshots in one query (include expiry for nearest-expiry filter)
-        result = supabase.from_("oi_snapshots")\
-            .select("symbol, oi, volume, last_price, timestamp, expiry")\
-            .eq("option_type", "FUT")\
-            .gte("timestamp", f"{today_str}T00:00:00+00:00")\
-            .lt("timestamp",  f"{today_str}T23:59:59+00:00")\
-            .order("timestamp", desc=False)\
-            .limit(15000).execute()
-
-        if not result.data:
-            # Fallback to yesterday
-            import pytz
-            ist = pytz.timezone('Asia/Kolkata')
-            check = datetime.now(ist).date() - timedelta(days=1)
-            while check.weekday() >= 5:
-                check -= timedelta(days=1)
-            yesterday = check.isoformat()
-            result = supabase.from_("oi_snapshots")\
-                .select("symbol, oi, volume, last_price, timestamp, expiry")\
-                .eq("option_type", "FUT")\
-                .gte("timestamp", f"{yesterday}T00:00:00+00:00")\
-                .lt("timestamp",  f"{yesterday}T23:59:59+00:00")\
-                .order("timestamp", desc=False)\
-                .limit(15000).execute()
-            if not result.data:
+        # Dec 28 2026: only the day's open and latest are compared, so read the two ends (15,000 rows oldest-first stopped at noon).
+        from utils.day_edges import day_edge_timestamps, futures_at
+        cols = "symbol, oi, volume, last_price, timestamp, expiry"
+        day_rows = futures_at(supabase, day_edge_timestamps(supabase, f"{today_str}T00:00:00+00:00", f"{today_str}T23:59:59+00:00"), cols)
+        if not day_rows:  # before the first capture: previous trading day
+            from utils.market_calendar import get_prev_trading_day
+            prev = get_prev_trading_day(datetime.strptime(today_str, "%Y-%m-%d").date()).isoformat()
+            day_rows = futures_at(supabase, day_edge_timestamps(supabase, f"{prev}T00:00:00+00:00", f"{prev}T23:59:59+00:00"), cols)
+            if not day_rows:
                 return fut_signals
 
         # Group by (symbol, expiry) to avoid mixing current/next month FUT
         sym_expiry_rows = {}
-        for r in (result.data or []):
+        for r in day_rows:
             sym    = r["symbol"]
             expiry = str(r.get("expiry") or "UNKNOWN")
             key    = (sym, expiry)
@@ -346,7 +331,7 @@ def get_positional_radar(min_consec: int = 0):
         .gte("trade_date", series_start)\
         .lte("trade_date", today_str)\
         .order("trade_date", desc=False)\
-        .limit(5000)\
+        .limit(20000)\
         .execute()
 
     # Build per-symbol FUT signal history

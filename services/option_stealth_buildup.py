@@ -634,7 +634,7 @@ def get_saved_events(supabase, date: str = None, window: str = DEFAULT_WINDOW, z
         return {"date": None, "window": window, "total": 0, "events": []}
 
     rows = supabase.from_("option_stealth_events").select("*").eq("scan_date", q_date).eq("window", window)\
-        .order("last_seen", desc=True).limit(2000).execute().data or []
+        .order("last_seen", desc=True).limit(10000).execute().data or []
 
     all_rows = supabase.from_("option_stealth_events").select("last_seen").eq("scan_date", q_date)\
         .order("last_seen", desc=True).limit(1).execute().data

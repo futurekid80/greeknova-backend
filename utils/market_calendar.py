@@ -22,6 +22,17 @@ NSE_HOLIDAYS_2026 = {
     date(2026, 11, 10): "Diwali Balipratipada",
     date(2026, 11, 24): "Gurunanak Jayanti",
     date(2026, 12, 25): "Christmas",
+    # 2027: NSE circular CMTR78111, 22 Dec 2026 (weekday holidays)
+    date(2027, 1, 26): "Republic Day",
+    date(2027, 3, 10): "Id-Ul-Fitr",
+    date(2027, 3, 22): "Holi",
+    date(2027, 3, 26): "Good Friday",
+    date(2027, 4, 14): "Dr. Baba Saheb Ambedkar Jayanti",
+    date(2027, 4, 15): "Shri Ram Navami",
+    date(2027, 4, 19): "Shri Mahavir Jayanti",
+    date(2027, 5, 17): "Bakri Id",
+    date(2027, 6, 16): "Muharram",
+    date(2027, 10, 29): "Diwali Laxmi Pujan",  # Muhurat session: add to SPECIAL_SESSIONS once NSE gives the time
 }
 
 

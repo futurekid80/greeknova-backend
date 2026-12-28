@@ -5,6 +5,8 @@ Dec 26 2026: the capture used to send one quote call per symbol (~225 a run, ~3 
 """
 import time
 
+from utils.oi_wrap import true_oi
+
 BUNDLE = 400          # same size pcr_daily / pcr_intraday already use; 500 long option names would make a very long request address
 MIN_GAP = 1.05        # seconds between two calls
 TIME_BUDGET = 200     # seconds; a run must end well before the next one (every 5 minutes)
@@ -111,8 +113,8 @@ def build_records(plan, quotes, unread, timestamp):
                     "strike":        float(inst["strike"]) if inst["instrument_type"] != "FUT" else 0.0,
                     "option_type":   inst["instrument_type"],
                     "expiry":        inst["expiry"].isoformat(),
-                    "oi":            int(q.get("oi", 0)),
-                    "oi_day_high":   int(q.get("oi_day_high", 0)),
+                    "oi":            true_oi(q.get("oi", 0), inst.get("lot_size")),
+                    "oi_day_high":   true_oi(q.get("oi_day_high", 0), inst.get("lot_size")),
                     "volume":        int(q.get("volume", 0)),
                     "last_price":    float(q.get("last_price", 0)),
                     "is_index":      is_index,

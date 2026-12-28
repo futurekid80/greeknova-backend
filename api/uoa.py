@@ -287,8 +287,8 @@ def get_uoa(date: str = None, strike_zone: str = "all"):
             cmp_today = supabase.from_("cmp_prices")\
                 .select("symbol, cmp")\
                 .gte("timestamp", f"{today}T00:00:00+00:00")\
-                .limit(5000)\
-                .execute().data or []
+                .limit(40000)\
+                .execute().data or []  # the whole day is needed for its high (~17,200 rows)
             from collections import defaultdict
             sym_prices: dict = defaultdict(list)
             for r in cmp_today:
