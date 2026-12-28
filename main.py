@@ -11,6 +11,7 @@ from commoditynova.mcx_router import router as mcx_router
 from utils.db import get_supabase
 from commoditynova.mcx_oi_map_router import router as mcx_oi_map_router
 from api.daily_oi_summary import compute_daily_summary
+from utils.oi_wrap import true_oi
 
 
 INDICES = ["NIFTY","BANKNIFTY","FINNIFTY","MIDCPNIFTY","SENSEX"]
@@ -199,8 +200,8 @@ def run_full_capture():
                         "strike":          float(inst["strike"]) if inst["instrument_type"] != "FUT" else 0.0,
                         "option_type":     inst["instrument_type"],
                         "expiry":          inst["expiry"].isoformat(),
-                        "oi":              int(q.get("oi", 0)),
-                        "oi_day_high":     int(q.get("oi_day_high", 0)),
+                        "oi":              true_oi(q.get("oi", 0), inst.get("lot_size")),
+                        "oi_day_high":     true_oi(q.get("oi_day_high", 0), inst.get("lot_size")),
                         "volume":          int(q.get("volume", 0)),
                         "last_price":      float(q.get("last_price", 0)),
                         "is_index":        is_index,
