@@ -224,8 +224,8 @@ def fetch_avg_vol_5d(supabase, before_date: str) -> dict:
         .lt("trade_date", before_date)\
         .gt("fut_vol", 0)\
         .order("trade_date", desc=True)\
-        .limit(1000)\
-        .execute()
+        .limit(5000)\
+        .execute()  # 5 days x 223 stocks is already more than 1000
     vol_hist_map: dict = {}
     for r in (result.data or []):
         s = r["symbol"]
@@ -466,8 +466,8 @@ def _get_eod_pulse(supabase):
         .lt("trade_date", last_trading_day)\
         .gt("fut_vol", 0)\
         .order("trade_date", desc=True)\
-        .limit(1000)\
-        .execute()
+        .limit(5000)\
+        .execute()  # 5 days x 223 stocks is already more than 1000
     vol_hist_map = {}
     for r in (vol_hist_res.data or []):
         s = r["symbol"]
@@ -674,12 +674,12 @@ def _compute_oi_pulse(supabase):
             .select("symbol, cmp, timestamp")\
             .gte("timestamp", f"{active_date}T00:00:00+00:00")\
             .lt("timestamp", f"{active_date}T23:59:59+00:00")\
-            .order("timestamp", desc=False)\
-            .limit(5000)\
+            .order("timestamp", desc=True)\
+            .limit(2000)\
             .execute()
         last_cmp: dict = {}
-        for r in (cmp_result.data or []):
-            last_cmp[r["symbol"]] = float(r["cmp"])
+        for r in (cmp_result.data or []):  # newest first (oldest-first with a limit stopped at about 11 am)
+            last_cmp.setdefault(r["symbol"], float(r["cmp"]))
 
         # Get previous day's official close as prev_close
         # BUG FIX (Oct 5 2026), part 1: the prev-trading-day DATE selection

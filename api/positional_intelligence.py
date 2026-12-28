@@ -272,14 +272,9 @@ def _get_positional_intelligence_uncached(min_consec: int = 0):
             # (Aug 22 2026): now also select expiry, so this snapshot can
             # be split into near-month and next-month per symbol -- the
             # same distinction added to the EOD path in daily_oi_summary.py.
-            snap_res = supabase.from_("oi_snapshots")\
-                .select("symbol, oi, last_price, timestamp, expiry")\
-                .eq("option_type", "FUT")\
-                .gte("timestamp", snap_start)\
-                .order("timestamp", desc=False)\
-                .limit(10000)\
-                .execute()
-            rows_raw = snap_res.data or []
+            # Dec 28 2026: read the two ends of the day; the old oldest-first 10,000-row read stopped at about 11:05 am.
+            from utils.day_edges import day_edge_timestamps, futures_at
+            rows_raw = futures_at(supabase, day_edge_timestamps(supabase, snap_start), "symbol, oi, last_price, timestamp, expiry")
 
             # Determine each symbol's nearest and next-nearest expiry from
             # everything seen in today's snapshot window.

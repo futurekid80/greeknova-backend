@@ -431,7 +431,7 @@ def get_signal_log(date: str = None):
             .lt("trade_date", today)\
             .gt("fut_vol", 0)\
             .order("trade_date", desc=True)\
-            .limit(1000)\
+            .limit(5000)\
             .execute()
         sym_date_vol: dict = defaultdict(dict)
         for r in (hist_rows.data or []):
@@ -452,7 +452,7 @@ def get_signal_log(date: str = None):
             .select("symbol, strike, option_type, oi")\
             .eq("timestamp", ts_latest)\
             .in_("option_type", ["CE", "PE"])\
-            .limit(15000)\
+            .limit(40000)\
             .execute()
         for r in (options_latest.data or []):
             sym    = r["symbol"]

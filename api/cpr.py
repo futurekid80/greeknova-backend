@@ -1024,8 +1024,9 @@ def update_cpr_status():
     cmp_rows = supabase.from_("cmp_prices")\
         .select("symbol, cmp")\
         .gte("timestamp", f"{today}T00:00:00+00:00")\
+        .order("timestamp", desc=True)\
         .limit(500)\
-        .execute()
+        .execute()  # newest first: without the order this could return early-morning prices
 
     cmp_map: dict = {}
     seen = set()

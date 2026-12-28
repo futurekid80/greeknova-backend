@@ -244,7 +244,7 @@ def _check_near_atm_writing():
         cmp_rows = supabase.from_("cmp_prices")\
             .select("symbol, cmp")\
             .gte("timestamp", f"{today}T00:00:00+00:00")\
-            .limit(500).execute()
+            .order("timestamp", desc=True).limit(500).execute()
 
         cmp_map: dict = {}
         seen = set()
