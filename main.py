@@ -964,6 +964,16 @@ async def lifespan(app: FastAPI):
         scheduler.add_job(_run_data_quality, "cron", args=[_k], hour=_h, minute=_m, timezone="Asia/Kolkata",
                           id=f"data_quality_{_k}", misfire_grace_time=900)
 
+    def _run_trading_bot_reminder():
+        try:
+            from utils.market_calendar import is_trading_day, today_ist
+            if is_trading_day(today_ist()):
+                from services.trading_bot_login import remind
+                remind(get_supabase())
+        except Exception as e:
+            print(f"[trading_bot] reminder failed: {e}")
+    scheduler.add_job(_run_trading_bot_reminder, "cron", hour=15, minute=20, timezone="Asia/Kolkata", id="trading_bot_reminder", misfire_grace_time=300)
+
     def _run_split_check():
         # Dec 28 2026: after the pre-open Zerodha's previous close is on the exchange's new share size; three tries, one message per stock.
         try:
@@ -3172,8 +3182,6 @@ def auth_kite_login(body: KiteLoginRequest):
             save_token_to_supabase(access_token)
             data_session_refreshed = True
             print("[KiteLogin] data-account login: server data token refreshed")
-            from services.hist_login_guard import reset as _hist_reset
-            _hist_reset()
     except Exception as e:
         print(f"[KiteLogin] data token save failed: {e}")
 
@@ -5411,6 +5419,37 @@ async def push_preferences_post(request: Request):
 def _is_owner_email(email: str) -> bool:
     import os as _os
     return bool(email) and email.strip().lower() == _os.getenv("ADMIN_EMAIL", "megha.jethmalani@gmail.com").strip().lower()
+
+@app.get("/admin/trading-bot")
+async def trading_bot_status(request: Request):
+    """Owner-only: is the Trading Bot app logged in today, and where to log in. Everyone else gets is_owner false."""
+    from api.price_alerts import _who
+    from fastapi.concurrency import run_in_threadpool
+    email, bad = await _who(request)
+    if bad or not _is_owner_email(email):
+        return {"is_owner": False}
+    from services.trading_bot_login import status
+    return await run_in_threadpool(status)
+
+
+@app.post("/admin/trading-bot")
+async def trading_bot_finish(request: Request):
+    """Owner-only: finish today's Trading Bot login with the one-time token Zerodha sent to the callback page."""
+    from api.price_alerts import _who
+    from fastapi.concurrency import run_in_threadpool
+    email, bad = await _who(request)
+    if bad:
+        return bad
+    if not _is_owner_email(email):
+        return JSONResponse({"error": "Not available"}, status_code=403)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    from services.trading_bot_login import finish
+    code, reply = await run_in_threadpool(finish, str((body or {}).get("request_token") or ""))
+    return JSONResponse(reply, status_code=code)
+
 
 @app.get("/push-telegram")
 async def push_telegram_get(request: Request, endpoint: str = ""):

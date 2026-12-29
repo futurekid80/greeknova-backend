@@ -318,11 +318,10 @@ def get_historical_kite_client():
     Dedicated client for kite.historical_data() calls ONLY (Oct 23 2026) --
     the main app's Kite Connect key is personal/multiuser and structurally
     cannot hold the Historical Data add-on (confirmed via "Insufficient
-    permission for that call" on every symbol from 2026-10-22). This logs
-    in to a SEPARATE, properly-typed Kite Connect app ("Trading Bot",
-    TRADING_BOT_API_KEY/SECRET) that does carry the add-on, using the same
-    Zerodha account password+TOTP (one Zerodha login can authorize several
-    of its own registered apps independently).
+    permission for that call" on every symbol from 2026-10-22). This uses
+    a SEPARATE, properly-typed Kite Connect app ("Trading Bot",
+    TRADING_BOT_API_KEY/SECRET) that does carry the add-on. Since Dec 29 2026 the
+    owner logs in to it once a day with a button (services/trading_bot_login.py).
 
     Deliberately isolated from get_kite_client()/the main session: its own
     env vars, its own Supabase-cached token row (a different email key), no
@@ -347,15 +346,10 @@ def get_historical_kite_client():
             kite.profile()
             return kite
         except Exception:
-            print("  ⚠️ Historical token invalid, re-logging in...")
+            print("  ⚠️ Trading Bot session no longer valid")
 
-    if not (TOTP_SECRET and PASSWORD):
-        raise Exception("Historical client: no cached token and TOTP_SECRET/PASSWORD not set")
-
-    from services.hist_login_guard import guarded_login
-    kite = guarded_login(lambda: _do_login(api_key=HISTORICAL_API_KEY, api_secret=HISTORICAL_API_SECRET, label="historical"))
-    _save_historical_token_to_supabase(kite.access_token)
-    return kite
+    # Dec 29 2026: no scripted login any more; the owner logs in once a day (services/trading_bot_login.py).
+    raise Exception("Trading Bot is not logged in today")
 
 
 def get_kite_client():
