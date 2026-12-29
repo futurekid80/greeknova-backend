@@ -75,7 +75,8 @@ def compare_pulse(reply, stored, day, flagged=frozenset()):
         if (s, day) not in flagged:
             if (p is not None and abs(p) > MAX_PRICE_MOVE) or (c is not None and abs(c) > MAX_OI_MOVE):
                 wild.append(f"{s} (price {p}%, OI {c}%)")
-            if st["real"] is None and st["signal"] and it.get("signal") and it["signal"] != st["signal"]:
+            # the stored tag needs an OI move of 2%+, Pulse tags any move: a stored NEUTRAL says nothing about the page
+            if st["real"] is None and st["signal"] not in (None, "", "NEUTRAL") and it.get("signal") and it["signal"] != st["signal"]:
                 sig.append(s)
     for label, lst, ok in (("price differs from the final data", px, MISMATCH_OK), ("OI differs from the final data", oi, MISMATCH_OK),
                            ("buildup tag differs from the final data", sig, 10), ("impossible move, maybe a split", wild, 0)):
@@ -176,7 +177,7 @@ def compare_52w(reply, stored):
     rows, bad = reply.get("rows") or [], []
     if reply.get("error"):
         bad.append(f"error: {str(reply['error'])[:80]}")
-    if len(rows) < 0.75 * len(stored):
+    if len(rows) < 0.5 * len(stored):  # stocks with under 200 days of bars are left out on purpose (137 of 223 on 28 Dec)
         bad.append(f"shows {len(rows)} stocks of {len(stored)}")
     noprice = [r["symbol"] for r in rows if not r.get("cmp")]
     if len(noprice) > max(3, 0.1 * len(rows)):
