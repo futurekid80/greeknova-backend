@@ -3172,6 +3172,8 @@ def auth_kite_login(body: KiteLoginRequest):
             save_token_to_supabase(access_token)
             data_session_refreshed = True
             print("[KiteLogin] data-account login: server data token refreshed")
+            from services.hist_login_guard import reset as _hist_reset
+            _hist_reset()
     except Exception as e:
         print(f"[KiteLogin] data token save failed: {e}")
 

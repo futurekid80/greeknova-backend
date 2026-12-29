@@ -4,7 +4,8 @@ Why: the 16:00 IST bar from our data provider misses the last trades of the day 
 two thirds of stocks have a close that differs from NSE's, volume is ~2-4% short, and on some days the true high
 or close sits above the bar's high (HINDALCO 6 Nov: bar high 950, NSE high/close 958.40).
 
-Fields set from NSE (EQ series, F&O stocks that already have a bar row): open, high, low, close, volume.
+Dec 29 2026: an F&O stock with no bar for the day gets one from the same file (28 Dec: the provider's login failed and no bar came).
+Fields set from NSE (EQ series, F&O stocks): open, high, low, close, volume.
 Index rows (NIFTY etc.) are not in the cash file and are never touched. Rows are only updated where a value
 actually differs. dry_run=True (default) writes nothing and returns counts plus examples.
 """
@@ -16,6 +17,30 @@ from services.bars_check import _nse_cash
 
 def _differs(a, b, tol):
     return abs(float(a or 0) - float(b or 0)) > tol
+
+
+def _tracked():
+    """The F&O stocks tracked right now (no indices: they are not in the cash file)."""
+    from api.iv_analysis import SYMBOLS
+    from services.fno_universe import INDICES
+    return [s for s in dict.fromkeys(SYMBOLS) if s not in INDICES]
+
+
+def _fill_recent_gaps(supabase, today, days=3):
+    """Earlier days of this week whose bars never arrived."""
+    from utils.corp_action import flagged_symbols_since
+    from utils.market_calendar import get_prev_trading_day
+    d = today
+    for _ in range(days):
+        d = get_prev_trading_day(d)
+        n = len(supabase.from_("spot_daily_bars").select("symbol").eq("trade_date", d.isoformat()).limit(1000).execute().data or [])
+        if n >= 200:
+            continue
+        r = run_bars_final(supabase, d.isoformat(), d.isoformat(), dry_run=False)
+        print(f"[bars_final] {d} had {n} bars: {[{k: v for k, v in x.items() if k != 'examples'} for x in r['days']]}")
+        split = flagged_symbols_since(supabase, today.isoformat())
+        if split:
+            print(f"[bars_final] split after {d}, check bars of: {sorted(split)}")
 
 
 def run_bars_final(supabase, start, end, dry_run=True, sample=None):
@@ -57,6 +82,17 @@ def run_bars_final(supabase, start, end, dry_run=True, sample=None):
             if sample and b["symbol"].upper() in sample:
                 ex.append({"symbol": b["symbol"], "before": {k: b[k] for k in ("open", "high", "low", "close", "volume")}, "after": new})
             todo.append((b["symbol"], new))
+        have = {b["symbol"].upper() for b in bars}
+        add = [{"symbol": s, "trade_date": d.isoformat(), "open": x["OPEN_PRICE"], "high": x["HIGH_PRICE"], "low": x["LOW_PRICE"],
+                "close": x["CLOSE_PRICE"], "volume": int(x["TTL_TRD_QNTY"])}
+               for s in _tracked() if s.upper() not in have and (x := nse.get(s.upper())) and x["CLOSE_PRICE"] > 0]
+        if add and not dry_run:
+            try:
+                supabase.from_("spot_daily_bars").upsert(add, on_conflict="symbol,trade_date").execute()
+                print(f"[bars_final] {len(add)} missing bars for {d} added from NSE's file")
+            except Exception as e:
+                print(f"[bars_final] adding missing bars for {d} failed: {e}")
+                add = []
         if not dry_run and todo:
             from concurrent.futures import ThreadPoolExecutor
             _d = d.isoformat()
@@ -67,7 +103,7 @@ def run_bars_final(supabase, start, end, dry_run=True, sample=None):
                     print(f"[bars_final] {item[0]} {_d}: {e}")
             with ThreadPoolExecutor(8) as ex_pool:
                 list(ex_pool.map(_w, todo))
-        out.append({"date": d.isoformat(), "compared": n, "skipped_big_diff": skipped_big, "rows_to_update" if dry_run else "rows_updated": upd,
+        out.append({"date": d.isoformat(), "compared": n, "skipped_big_diff": skipped_big, "missing_added": len(add), "rows_to_update" if dry_run else "rows_updated": upd,
                     "close_changes": c, "high_changes": h, "low_changes": l, "volume_changes": v, "examples": ex})
         for k, val in (("rows", n), ("updated", upd), ("close", c), ("high", h), ("low", l), ("volume", v)):
             tot[k] += val
@@ -86,6 +122,10 @@ def run_bars_final_today(supabase):
     r = run_bars_final(supabase, today.isoformat(), today.isoformat(), dry_run=False)
     if r["days"] and r["days"][0].get("skipped"):
         return None
+    try:
+        _fill_recent_gaps(supabase, today)
+    except Exception as e:
+        print(f"[bars_final] earlier gaps not filled: {e}")
     return today.isoformat()
 
 

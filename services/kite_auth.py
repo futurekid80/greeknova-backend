@@ -156,7 +156,11 @@ def _do_login(api_key: str = None, api_secret: str = None, label: str = "main") 
         if 'request_token' in redirect_url:
             break
         if not redirect_url:
-            raise Exception(f"Empty redirect URL — Kite may be blocking Railway IP. Use Mac login instead.")
+            # say what Zerodha's page said (its title only), so the cause can be seen
+            import re as _re
+            _t = _re.search(r"<title[^>]*>(.*?)</title>", res.text or "", _re.I | _re.S)
+            _page = " ".join(_t.group(1).split())[:80] if _t else "no title"
+            raise Exception(f"Zerodha accepted the login but gave no session (page {res.status_code}: {_page})")
         res = session.get(redirect_url, allow_redirects=False, timeout=REQUEST_TIMEOUT)
         redirect_url = res.headers.get('Location', '')
 
@@ -348,7 +352,8 @@ def get_historical_kite_client():
     if not (TOTP_SECRET and PASSWORD):
         raise Exception("Historical client: no cached token and TOTP_SECRET/PASSWORD not set")
 
-    kite = _do_login(api_key=HISTORICAL_API_KEY, api_secret=HISTORICAL_API_SECRET, label="historical")
+    from services.hist_login_guard import guarded_login
+    kite = guarded_login(lambda: _do_login(api_key=HISTORICAL_API_KEY, api_secret=HISTORICAL_API_SECRET, label="historical"))
     _save_historical_token_to_supabase(kite.access_token)
     return kite
 
