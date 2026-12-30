@@ -19,6 +19,32 @@ absolute number — e.g. "1.2x" meaning 20% more daily volume than last period.
 from datetime import datetime, timedelta
 
 PERIOD_DAYS = {"weekly": 5, "monthly": 20}
+NEW_FNO_DAYS = 45   # stocks this new to F&O started from very little OI, so their % growth looks huge
+
+
+def stealth_tier(oi_pct, price_pct):
+    """Dec 30 2026: OI added while the price ended close to where it began. Same bands the page always used, but worked out here for
+    every stock: the page used to look for it only inside the 30 biggest OI moves, where the price has nearly always run already.
+    Only rising OI counts; a quiet price with OI leaving is not a build-up."""
+    p = abs(price_pct)
+    if oi_pct >= 10 and p <= 1.0:
+        return "Elite"
+    if oi_pct >= 6 and p <= 2.0:
+        return "Strong"
+    if oi_pct >= 4 and p <= 3.0:
+        return "Watch"
+    return None
+
+
+def _new_to_fno(supabase, today):
+    """{symbol: first F&O day} for recent additions. Empty on any problem: it is only a label."""
+    try:
+        rows = supabase.from_("fno_universe_state").select("symbol,first_seen") \
+            .gte("first_seen", (today - timedelta(days=NEW_FNO_DAYS)).isoformat()).limit(300).execute().data or []
+        return {r["symbol"].upper(): str(r["first_seen"])[:10] for r in rows} if len(rows) <= 40 else {}
+    except Exception as e:
+        print(f"[OIBuildup] new-to-F&O lookup failed (labels left out): {e}")
+        return {}
 
 
 def classify(oi_pct, price_pct):
@@ -122,7 +148,10 @@ def _get_net_delta_map(supabase):
     return net_delta_map
 
 
-def get_oi_buildup_period(supabase, period: str = "weekly", only_symbol: str = None, sector: str = None) -> dict:
+def get_oi_buildup_period(supabase, period: str = "weekly", only_symbol: str = None, sector: str = None,
+                          stealth: bool = False, everything: bool = False) -> dict:
+    # stealth: every stock with a stealth_tier, biggest OI first (Dec 30 2026)
+    # everything: no top-30 cut; used by services/cumulative_check.py
     # Nov 30 2026: only_symbol = look up ONE stock (the page's search box). That stock is returned even when its
     # move is under the +/-2% cut-off or Neutral, and outside the top 30, so a member can check any stock.
     only_symbol = (only_symbol or "").strip().upper() or None
@@ -221,6 +250,7 @@ def get_oi_buildup_period(supabase, period: str = "weekly", only_symbol: str = N
     # inside its own window has no real baseline (newly added to F&O, e.g. CUB / KARURVYSYA on 28 Oct).
     earliest_date = min((r["trade_date"] for r in (rows_res.data or [])), default=None)
 
+    new_fno = _new_to_fno(supabase, today)
     results = []
     for sym, rows in by_symbol.items():
         if only_symbol and sym != only_symbol:
@@ -414,7 +444,9 @@ def get_oi_buildup_period(supabase, period: str = "weekly", only_symbol: str = N
             continue
 
         sig_type, sig_label = classify(cumulative_oi_pct, cumulative_price_pct)
-        if sig_type == "NEUTRAL" and not only_symbol:
+        tier = stealth_tier(cumulative_oi_pct, cumulative_price_pct)
+        # OI well up with the price almost unchanged is "neutral" for the four labels, but it is exactly what Stealth looks for
+        if sig_type == "NEUTRAL" and not only_symbol and not (stealth and tier):
             continue
 
         actual_days = len(window)
@@ -478,6 +510,8 @@ def get_oi_buildup_period(supabase, period: str = "weekly", only_symbol: str = N
             "net_delta": net_delta_map.get(sym),
             "signal_type": sig_type,
             "signal_label": sig_label,
+            "stealth_tier": tier,
+            "new_fno": new_fno.get(sym.upper()),
         })
 
     results.sort(key=lambda x: -abs(x["cumulative_oi_pct"]))
@@ -489,6 +523,9 @@ def get_oi_buildup_period(supabase, period: str = "weekly", only_symbol: str = N
         r["sector"] = SYMBOL_SECTOR.get(r["symbol"])
     if sector and not only_symbol:
         results = [r for r in results if r.get("sector") == sector]
+    stealth_total = sum(1 for r in results if r["stealth_tier"])
+    if stealth and not only_symbol:
+        results = [r for r in results if r["stealth_tier"]]  # before the top-30 cut, like the sector filter
 
     # Days actually covered (the weekly view is shorter than 5 days right after a new series starts),
     # so the page header says what the numbers really span.
@@ -500,7 +537,9 @@ def get_oi_buildup_period(supabase, period: str = "weekly", only_symbol: str = N
         "total": len(results),
         "rollover_week": rollover,
         "series_bridge": any_bridge,
-        "results": results if (only_symbol or sector) else results[:30],
+        "results": results if (only_symbol or sector or stealth or everything) else results[:30],
+        "stealth": stealth,
+        "stealth_total": stealth_total,
         "sector": sector,
         "searched_symbol": only_symbol,
         "corp_action_skipped": bool(only_symbol and only_symbol in ca_syms),

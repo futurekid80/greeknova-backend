@@ -960,7 +960,7 @@ async def lifespan(app: FastAPI):
             run_data_quality(_gs5(), kind=kind)
         except Exception as e:
             print(f"[data_quality] {kind} run failed: {e}")
-    for _k, _h, _m in (("evening", 20, 45), ("morning", 9, 5), ("preopen", 9, 8), ("live", 9, 45)):
+    for _k, _h, _m in (("early", 8, 5), ("evening", 20, 45), ("morning", 9, 5), ("preopen", 9, 8), ("live", 9, 45)):
         scheduler.add_job(_run_data_quality, "cron", args=[_k], hour=_h, minute=_m, timezone="Asia/Kolkata",
                           id=f"data_quality_{_k}", misfire_grace_time=900)
 
@@ -1237,6 +1237,14 @@ async def lifespan(app: FastAPI):
                 print(f"[page_check] after restart: {_st} - {_de}")
         except Exception as _e:
             print(f"[page_check] after restart failed: {_e}")
+        try:
+            if not _open or _n.hour >= 16 or _n.hour < 8:
+                from services.cumulative_check import run_cumulative_check
+                _last = today_ist() if _open and _n.hour >= 20 else get_prev_trading_day(today_ist())
+                _st, _de = run_cumulative_check(get_supabase(), _last)
+                print(f"[cumulative_check] after restart: {_st} - {_de}")
+        except Exception as _e:
+            print(f"[cumulative_check] after restart failed: {_e}")
         # Dec 30 2026: one-time recalculation of the VRP page's IV history. Market closed only; needs the backup table.
         try:
             if not _open or _n.hour >= 16 or _n.hour < 8:
@@ -5565,7 +5573,7 @@ async def push_unsubscribe(request: Request):
     return remove_subscription(supabase, endpoint)
 
 @app.get("/oi-buildup-period")
-def oi_buildup_period(period: str = "weekly", symbol: str = None, sector: str = None):
+def oi_buildup_period(period: str = "weekly", symbol: str = None, sector: str = None, stealth: int = 0):
     from api.oi_buildup_period import get_oi_buildup_period
     if period not in ("weekly", "monthly"):
         return {"error": "period must be 'weekly' or 'monthly'"}
@@ -5577,7 +5585,7 @@ def oi_buildup_period(period: str = "weekly", symbol: str = None, sector: str = 
         from services.sector_map import SECTOR_MAP
         if sec not in SECTOR_MAP:
             return {"error": "unknown sector", "results": []}
-    return get_oi_buildup_period(get_supabase(), period, only_symbol=sym or None, sector=sec)
+    return get_oi_buildup_period(get_supabase(), period, only_symbol=sym or None, sector=sec, stealth=bool(stealth))
 
 @app.get("/fetch-delivery")
 def fetch_delivery():

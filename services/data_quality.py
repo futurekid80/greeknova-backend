@@ -216,6 +216,18 @@ def _check_pages(sb, today, when="evening"):
     return run_page_check(sb, today, when)
 
 
+def _check_totals(sb, today):
+    """Weekly / Monthly OI Buildup and Positional's series counts, worked out again from NSE's own files (Dec 30 2026)."""
+    from services.cumulative_check import run_cumulative_check
+    return run_cumulative_check(sb, today)
+
+
+def _check_totals_prev(sb, today, warm_only=False):
+    from services.cumulative_check import run_cumulative_check
+    from utils.market_calendar import get_prev_trading_day
+    return run_cumulative_check(sb, get_prev_trading_day(today), warm_only)
+
+
 def _check_expiry_rehearsal(sb, today):
     from services.expiry_rehearsal import run_expiry_rehearsal
     return run_expiry_rehearsal(sb, today)
@@ -224,7 +236,7 @@ def _check_expiry_rehearsal(sb, today):
 EVENING = [("final_oi_written", _check_final_oi_written), ("oi_matches_nse", _check_oi_matches_nse), ("oi_audit", _check_oi_audit),
            ("summary_rows", _check_summary_rows), ("symbol_gaps", _check_symbol_gaps), ("sectors", _check_sectors), ("bars", _check_bars), ("official_prices", _check_official_prices), ("bars_final", _check_bars_final),
            ("pcr_daily", _check_pcr_daily), ("snapshot_close", _check_snapshot_close),
-           ("pages", _check_pages), ("expiry_rehearsal", _check_expiry_rehearsal)]
+           ("pages", _check_pages), ("totals", _check_totals), ("expiry_rehearsal", _check_expiry_rehearsal)]
 
 
 # ---------------------------------------------------------------- morning / live checks
@@ -284,7 +296,10 @@ def _check_pcr_live(sb, today):
 
 MORNING = [("heal_job", _check_heal_job), ("official_prices", _check_official_prices_prev), ("oi_audit", _check_oi_audit_prev), ("kite_session", _check_kite_session)]
 # Dec 28 2026: what members see before the open; 9:05 corrects and re-checks the stored data, this looks at the pages after it
-PREOPEN = [("pages_morning", lambda sb, today: _check_pages(sb, today, "morning"))]
+PREOPEN = [("pages_morning", lambda sb, today: _check_pages(sb, today, "morning")),
+           ("totals_preopen", lambda sb, today: _check_totals_prev(sb, today, warm_only=True))]
+# 8:05, after the last NSE correction of the night (22:00): leaves an hour to fix a wrong total before members trade on it
+EARLY = [("totals_morning", _check_totals_prev)]
 LIVE = [("live_snapshots", _check_live_snapshots), ("pcr_live", _check_pcr_live)]
 
 
@@ -297,7 +312,7 @@ def run_data_quality(supabase, kind="evening", notify=True, force=False):
         if not force:
             return {"skipped": "not a trading day"}
         today = get_prev_trading_day(today)
-    checks = {"evening": EVENING, "morning": MORNING, "preopen": PREOPEN, "live": LIVE}[kind]
+    checks = {"evening": EVENING, "morning": MORNING, "preopen": PREOPEN, "early": EARLY, "live": LIVE}[kind]
     if kind in ("evening", "morning") and not force:
         # Dec 22 2026: correct first, then verify. A rebuild after a restart would otherwise bring the 15:36 price back.
         try:
