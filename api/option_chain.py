@@ -2,6 +2,7 @@ import math
 from utils.db import get_supabase
 from datetime import datetime, timezone, date as date_type
 from utils.market_calendar import today_ist, trading_days_between
+from utils.option_level import implied_level
 from services.black_scholes import (
     implied_vol76, bs76_gamma, bs76_theta_per_day, bs76_vega_per_point, _norm_cdf,
 )
@@ -148,7 +149,9 @@ def get_option_chain(symbol: str = "NIFTY", expiry: str = None):
     # Futures price for this expiry (Black-76 underlying) -- fall back to
     # spot for whichever symbol/expiry doesn't have a liquid futures print.
     fut_row = next((r for r in rows if r["option_type"] == "FUT" and (r.get("last_price") or 0) > 0), None)
-    F = fut_row["last_price"] if fut_row else spot
+    # Dec 30 2026: weekly index expiries have no future; spot instead made calls look rich and puts cheap (utils/option_level.py)
+    F = fut_row["last_price"] if fut_row else (
+        implied_level([r for r in rows if (r.get("volume") or 0) >= 1], T, r_f, spot) or spot)
 
     chain = []
     for strike in strikes:
@@ -345,15 +348,17 @@ def get_option_chain_spikes(symbol: str = "NIFTY", expiry: str = None):
         if fut_row:
             F = fut_row["last_price"]
         else:
-            # same ATM-straddle estimate as the live chain
-            best, best_diff = None, float("inf")
-            for s in strikes:
-                c, p = ce_map.get(s), pe_map.get(s)
-                if c and p and (c.get("last_price") or 0) > 0 and (p.get("last_price") or 0) > 0:
-                    diff = abs(c["last_price"] - p["last_price"])
-                    if diff < best_diff:
-                        best_diff, best = diff, s
-            F = best or strikes[len(strikes) // 2]
+            F = implied_level([r for r in ts_rows if (r.get("volume") or 0) >= 1], T, r_f)
+            if not F:
+                # nearest strike where call and put cost about the same
+                best, best_diff = None, float("inf")
+                for s in strikes:
+                    c, p = ce_map.get(s), pe_map.get(s)
+                    if c and p and (c.get("last_price") or 0) > 0 and (p.get("last_price") or 0) > 0:
+                        diff = abs(c["last_price"] - p["last_price"])
+                        if diff < best_diff:
+                            best_diff, best = diff, s
+                F = best or strikes[len(strikes) // 2]
 
         iv_by_strike = {"ce": {}, "pe": {}}
         vol_by_strike = {"ce": {}, "pe": {}}          # cumulative day total, straight from the snapshot
