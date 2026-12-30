@@ -60,6 +60,29 @@ def classify(oi_pct, price_pct):
     return "NEUTRAL", "Neutral"
 
 
+def oi_months(start, end):
+    """Which two contract months are added together from `start` to `end`: one part, or two when an expiry falls in between.
+    [{"to": last day, "months": "December + January"}]. Only for the note on the page: [] on any problem."""
+    try:
+        from utils.oi_math import is_real_expiry_day
+        d, last = datetime.strptime(start, "%Y-%m-%d").date(), datetime.strptime(end, "%Y-%m-%d").date()
+
+        def near_month(day):
+            while not is_real_expiry_day(day):
+                day += timedelta(days=1)
+            return day
+        parts = []
+        while d <= last and len(parts) < 4:
+            exp = near_month(d)
+            nxt = (exp.replace(day=1) + timedelta(days=32)).replace(day=1)
+            parts.append({"to": min(exp, last).isoformat(), "months": f"{exp:%B} + {nxt:%B}"})
+            d = exp + timedelta(days=1)
+        return parts
+    except Exception as e:
+        print(f"[OIBuildup] contract months for the note failed: {e}")
+        return []
+
+
 def _prev_month_series_start(today):
     """Get the series_start of the PREVIOUS monthly F&O series."""
     from api.positional_radar import get_monthly_expiry, get_series_start
@@ -539,6 +562,7 @@ def get_oi_buildup_period(supabase, period: str = "weekly", only_symbol: str = N
         "total": len(results),
         "rollover_week": rollover,
         "series_bridge": any_bridge,
+        "oi_months": oi_months(results[0]["start_date"][:10], results[0]["end_date"][:10]) if any_bridge and results else [],
         "results": results if (only_symbol or sector or stealth or everything) else results[:30],
         "stealth": stealth,
         "stealth_total": stealth_total,
