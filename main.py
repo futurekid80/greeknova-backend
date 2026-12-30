@@ -4073,8 +4073,23 @@ def stock_intel(symbol: str):
 @app.get("/rollover")
 def rollover():
     from api.rollover import get_rollover
+    from services.rollover_report import last_report
     from utils.db import get_supabase
-    return get_rollover(get_supabase())
+    out = get_rollover(get_supabase())
+    if isinstance(out, dict):
+        out["last_report"] = last_report(get_supabase())
+    return out
+
+@app.get("/rollover/report")
+def rollover_report():
+    """Excel of the last finished monthly expiry. Behind the member gate like every other route."""
+    from services.rollover_report import get_report
+    from utils.db import get_supabase
+    info, data = get_report(get_supabase())
+    if not data:
+        raise HTTPException(status_code=404, detail="No finished expiry to report yet")
+    return Response(content=data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{info["filename"]}"', "Cache-Control": "private, no-store"})
 
 @app.get("/eod-report")
 def eod_report(date: str = None):
