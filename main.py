@@ -1237,6 +1237,13 @@ async def lifespan(app: FastAPI):
                 print(f"[page_check] after restart: {_st} - {_de}")
         except Exception as _e:
             print(f"[page_check] after restart failed: {_e}")
+        # Dec 30 2026: one-time recalculation of the VRP page's IV history. Market closed only; needs the backup table.
+        try:
+            if not _open or _n.hour >= 16 or _n.hour < 8:
+                from services.strike_iv_rebuild import run as _rebuild_iv
+                print(f"[strike_iv_rebuild] {_rebuild_iv(get_supabase())}")
+        except Exception as _e:
+            print(f"[strike_iv_rebuild] failed: {_e}")
     import threading as _th_warm
     _th_warm.Thread(target=_warm_homepage_caches, daemon=True).start()
     yield

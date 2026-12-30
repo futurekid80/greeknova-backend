@@ -35,9 +35,10 @@ import math
 
 from api.uoa import is_market_hours, is_post_market
 from services.black_scholes import (
-    implied_vol76, bs76_gamma, bs76_delta, bs76_theta_per_day, bs76_vega_per_point, _norm_cdf,
+    implied_vol76, bs76_price, bs76_gamma, bs76_delta, bs76_theta_per_day, bs76_vega_per_point, _norm_cdf,
 )
 from utils.market_calendar import trading_days_between
+from utils.option_level import days_left, option_level, session_left, years_left
 from services.fno_universe import LOT_SIZES
 
 import httpx
@@ -1869,18 +1870,35 @@ VRP_ZONE_PCT = 0.07         # Oct 8 2026: the actual scan universe -- the
                             # market structure. We show the WHOLE ladder in
                             # this tighter zone (not a skew-biased top-N),
                             # so near-ATM strikes are visible too.
-VRP_BEST_PICK_MIN_PREMIUM = 5.0  # a "best pick" needs collectable premium,
-                                  # not just a high VRP number on a strike
-                                  # so far out it's barely worth shorting
-VRP_BEST_PICK_MIN_POP = 70.0      # Oct 8 2026: score alone (VRP + 0.5*spike)
-                                  # was quietly favoring near-ATM strikes --
-                                  # ATM carries the most gamma/vega, so
-                                  # ordinary IV noise shows up there as a
-                                  # bigger VRP/spike number even though a
-                                  # ~50% PoP strike is a coin-flip sell, not
-                                  # a "best" one. A hard PoP floor keeps
-                                  # "best pick" meaning a strike that's both
-                                  # rich AND reasonably safe to sell.
+VRP_NEAR_MAX_POP = 70.0     # Dec 30 2026: strikes are grouped by PoP - near (< 70), middle (70-85), far (> 85) - so a
+VRP_MIDDLE_MAX_POP = 85.0   # near strike is compared with near strikes, not with the far edge.
+VRP_HISTORY_SESSIONS = 400  # closes read for realized vol and past moves
+
+
+def _index_closes(supabase, symbol, before_day):
+    """Daily closes before `before_day`, oldest first."""
+    rows = supabase.from_("spot_daily_bars").select("trade_date,close").eq("symbol", symbol).lt("trade_date", before_day)\
+        .order("trade_date", desc=True).limit(VRP_HISTORY_SESSIONS).execute().data or []
+    return [float(r["close"]) for r in reversed(rows) if r.get("close") and float(r["close"]) > 0]
+
+
+def _rv_from_closes(closes, sessions):
+    """Annualised close-to-close volatility of the last `sessions` moves; same maths as _realized_vol_map."""
+    c = closes[-(sessions + 1):]
+    rets = [math.log(b / a) for a, b in zip(c, c[1:])]
+    if len(rets) < max(RV_MIN_SESSIONS, sessions * 0.6):
+        return None
+    m = sum(rets) / len(rets)
+    return math.sqrt(sum((x - m) ** 2 for x in rets) / (len(rets) - 1)) * math.sqrt(TRADING_DAYS_PER_YEAR)
+
+
+def _share_beyond(closes, days, pct):
+    """% of past `days`-long stretches that finished beyond a move of `pct` (up if positive, down if negative)."""
+    moves = [(b / a - 1) * 100 for a, b in zip(closes, closes[days:])]
+    if len(moves) < 60:
+        return None
+    return round(sum(1 for m in moves if (m > pct if pct >= 0 else m < pct)) / len(moves) * 100, 1)
+
 
 IV_PCTILE_PER_STRIKE_MIN_SESSIONS = 10   # below this, report "collecting
                                           # history" rather than a number --
@@ -1902,7 +1920,7 @@ def _strike_iv_history_map(supabase, symbol, strikes_and_types):
         return {}
     try:
         rows = supabase.from_("strike_iv_daily")\
-            .select("strike,option_type,iv,trade_date")\
+            .select("strike,option_type,iv,trade_date,expiry")\
             .eq("symbol", symbol)\
             .in_("strike", strikes)\
             .order("trade_date", desc=True)\
@@ -1913,6 +1931,8 @@ def _strike_iv_history_map(supabase, symbol, strikes_and_types):
         return {}
     by_key: dict = {}
     for r in rows:
+        if r.get("expiry") and str(r["expiry"])[:10] <= str(r["trade_date"])[:10]:
+            continue  # saved minutes before that contract expired: no time value left, so its IV means nothing
         key = (float(r["strike"]), r["option_type"])
         bucket = by_key.setdefault(key, [])
         if len(bucket) < IV_PCTILE_PER_STRIKE_LOOKBACK:
@@ -2025,6 +2045,9 @@ def get_vrp_scan(symbol: str = "NIFTY", expiry: str = None):
     ))
     if not expiries:
         return {"symbol": symbol, "candidates": [], "error": "no active expiry"}
+    # After the close on expiry day that contract is finished: start from the next one
+    if len(expiries) > 1 and expiries[0] == today and session_left(ts_new) <= 0:
+        expiries = expiries[1:]
     nearest_expiry = expiries[0]
     # Oct 8 2026: scan ANY available expiry, not just the nearest weekly --
     # per Manish's request, so a quiet weekly doesn't mean "nothing to
@@ -2042,17 +2065,10 @@ def get_vrp_scan(symbol: str = "NIFTY", expiry: str = None):
     if not spot:
         return {"symbol": symbol, "candidates": [], "error": "no spot price"}
 
-    fut_price = next(
-        (r.get("last_price") for r in chain_raw
-         if r.get("expiry") == expiry and r.get("option_type") == "FUT" and (r.get("last_price") or 0) > 0),
-        None,
-    )
-    F = fut_price if fut_price else spot
-
     trading_days_left = trading_days_between(today_date, expiry_date)
-    T = max(trading_days_left, 0) / 252.0
-    if T <= 0:
-        T = 0.25 / 252.0
+    T = years_left(ts_new, expiry_date)
+    # Dec 30 2026: weeklies have no future; spot in its place made calls look rich and puts cheap (see utils/option_level.py)
+    F, level_source = option_level([r for r in chain_raw if r.get("expiry") == expiry], T, RISK_FREE_RATE, spot)
 
     # ── Weekend theta flag -- classic Indian weekly-seller point: a seller
     # collects decay for every CALENDAR day to expiry, but only takes on
@@ -2105,8 +2121,9 @@ def get_vrp_scan(symbol: str = "NIFTY", expiry: str = None):
         except Exception as e:
             print(f"[vrp_scan] wall-holding check unavailable: {e}")
 
-    rv_map = _realized_vol_map(supabase, {symbol}, today_date)
-    rv = rv_map.get(symbol)
+    closes = _index_closes(supabase, symbol, today)
+    rv = _rv_from_closes(closes, RV_LOOKBACK_SESSIONS)
+    rv_20 = _rv_from_closes(closes, 20)
     lot_size = LOT_SIZES.get(symbol)
     MARGIN_PCT_ESTIMATE = 0.12  # rough SPAN+exposure approximation for a
                                  # short index option near the money --
@@ -2122,20 +2139,25 @@ def get_vrp_scan(symbol: str = "NIFTY", expiry: str = None):
         .lte("timestamp", past_cutoff)\
         .order("timestamp", desc=True).limit(1).execute()
     past_chain: dict = {}
-    past_F = F
+    past_F, past_T = None, T
     if past_ts_q.data:
         past_ts = past_ts_q.data[0]["timestamp"]
+        past_T = years_left(past_ts, expiry_date)
         past_raw = supabase.from_("oi_snapshots")\
             .select("strike,option_type,last_price")\
             .eq("symbol", symbol).eq("timestamp", past_ts).eq("expiry", expiry)\
             .execute().data or []
-        for r in past_raw:
-            if r.get("option_type") == "FUT" and (r.get("last_price") or 0) > 0:
-                past_F = r["last_price"]
+        # Priced on the level of THAT moment. It used to fall back to the current spot, so when Nifty fell 120 points in an
+        # hour every call seemed to lose 6 points of IV and every put to gain 3.
+        past_F, _src = option_level(past_raw, past_T, RISK_FREE_RATE, None)
+        if str(past_ts)[:10] != today:
+            past_F = None  # first hour of the day: "60 minutes ago" would be yesterday's close
         for r in past_raw:
             if r.get("option_type") in ("CE", "PE") and (r.get("last_price") or 0) > 0:
                 past_chain[(float(r["strike"]), r["option_type"])] = r["last_price"]
 
+    # Past moves over the same number of trading days, for "how often has it finished beyond the breakeven"
+    hist_days = trading_days_left if trading_days_left < 1 else max(1, round(days_left(ts_new, expiry_date)))
     candidates = []
     for r in chain_raw:
         if r.get("expiry") != expiry or r.get("option_type") not in ("CE", "PE"):
@@ -2165,8 +2187,8 @@ def get_vrp_scan(symbol: str = "NIFTY", expiry: str = None):
 
         iv_change_pts = None
         past_premium = past_chain.get((strike, opt))
-        if past_premium:
-            past_iv = implied_vol76(past_premium, past_F, strike, T, RISK_FREE_RATE, opt)
+        if past_premium and past_F:
+            past_iv = implied_vol76(past_premium, past_F, strike, past_T, RISK_FREE_RATE, opt)
             if past_iv:
                 iv_change_pts = round((iv - past_iv) * 100, 2)
 
@@ -2191,10 +2213,12 @@ def get_vrp_scan(symbol: str = "NIFTY", expiry: str = None):
                 if calendar_days_left > 0:
                     annualized_roi_pct = round(roi_pct * (365 / calendar_days_left), 1)
 
-        # Rank richest-and-freshest first: VRP carries more weight than a
-        # spike alone (a spike with no VRP behind it may just be catching
-        # up to where IV always "should" be, e.g. post-event repricing).
-        score = (vrp_pts or 0) + 0.5 * (iv_change_pts or 0)
+        # Dec 30 2026: the gap in rupees. IV rises with distance (normal skew), so VRP points always favour the far edge;
+        # the same gap is worth about 10x more money on a near strike. Shown together they tell the whole story.
+        extra = round(premium - bs76_price(F, strike, T, RISK_FREE_RATE, rv, opt), 1) if rv else None
+        breakeven = strike + premium if opt == "CE" else strike - premium
+        be_pct = (breakeven / spot - 1) * 100
+        beyond = _share_beyond(closes, hist_days, be_pct) if hist_days else None
 
         candidates.append({
             "strike": strike,
@@ -2208,8 +2232,11 @@ def get_vrp_scan(symbol: str = "NIFTY", expiry: str = None):
             "pop": pop,
             "roi_pct": roi_pct,
             "annualized_roi_pct": annualized_roi_pct,
-            "score": round(score, 2),
-            "is_best_pick": False,
+            "extra_premium": extra,
+            "breakeven": round(breakeven, 1),
+            "breakeven_pct": round(be_pct, 2),
+            "past_beyond_pct": beyond,
+            "group": None if pop is None else ("near" if pop < VRP_NEAR_MAX_POP else "middle" if pop <= VRP_MIDDLE_MAX_POP else "far"),
         })
 
     # IV percentile per strike (see _iv_percentile_from_history) -- one
@@ -2232,36 +2259,16 @@ def get_vrp_scan(symbol: str = "NIFTY", expiry: str = None):
     ce_side = sorted([c for c in candidates if c["option_type"] == "CE"], key=lambda c: c["strike"])
     pe_side = sorted([c for c in candidates if c["option_type"] == "PE"], key=lambda c: c["strike"], reverse=True)
 
-    # One flagged "best pick" per side: highest-scoring strike that still
-    # carries real collectable premium, so the pick isn't just the
-    # furthest, cheapest strike riding pure skew.
-    def _flag_best(side):
-        # Two gates, loosened in order if nothing clears them: (1) real
-        # collectable premium, (2) PoP not a coin-flip. Without the PoP
-        # gate, ATM's extra gamma/vega means ordinary IV noise alone can
-        # out-score a far safer OTM strike on pure VRP+spike math -- see
-        # VRP_BEST_PICK_MIN_POP above for the full reasoning.
-        pop_and_premium = [
-            c for c in side
-            if c["premium"] >= VRP_BEST_PICK_MIN_PREMIUM
-            and c["pop"] is not None and c["pop"] >= VRP_BEST_PICK_MIN_POP
-        ]
-        premium_only = [c for c in side if c["premium"] >= VRP_BEST_PICK_MIN_PREMIUM]
-        pool = pop_and_premium or premium_only or side
-        if not pool:
-            return
-        # Oct 8 2026 fix: on a tied/near-tied score, max() alone returns the
-        # FIRST strike it sees, and the ladder is sorted near-ATM-first --
-        # so near-ATM strikes were quietly winning ties over far safer ones
-        # just by list order (e.g. a 50%-PoP near-ATM strike beating a
-        # 95%-PoP OTM strike at the identical rounded score). For a premium
-        # seller, equal VRP/spike richness should always prefer the safer
-        # (higher PoP) strike, so PoP is now the tiebreaker.
-        best = max(pool, key=lambda c: (c["score"], c["pop"] if c["pop"] is not None else -1))
-        best["is_best_pick"] = True
-
-    _flag_best(ce_side)
-    _flag_best(pe_side)
+    # Dec 30 2026: the single "best pick" per side is gone. Ranked on VRP points it always landed on the last strike above
+    # Rs 5, and it read like a recommendation. Strikes are grouped by PoP instead. No strike is singled out inside a group:
+    # on 10 days of Nifty chains no strike's IV stood more than 0.11 points above its two neighbours, so a mark would be noise.
+    def _groups(side):
+        out = {}
+        for g in ("near", "middle", "far"):
+            rows = [c for c in side if c["group"] == g]
+            ex = [c["extra_premium"] for c in rows if c["extra_premium"] is not None]
+            out[g] = {"strikes": len(rows), "extra_min": min(ex) if ex else None, "extra_max": max(ex) if ex else None}
+        return out
 
     return {
         "symbol": symbol,
@@ -2269,8 +2276,14 @@ def get_vrp_scan(symbol: str = "NIFTY", expiry: str = None):
         "available_expiries": expiries,
         "days_to_expiry": dte,
         "spot": spot,
-        "futures": F,
+        "futures": round(F, 2),
+        "level_source": level_source,   # "implied" (from option prices) | "futures" | "spot"
         "realized_vol": round(rv * 100, 2) if rv else None,
+        "realized_vol_20": round(rv_20 * 100, 2) if rv_20 else None,
+        "ce_groups": _groups(ce_side),
+        "pe_groups": _groups(pe_side),
+        "past_window_days": hist_days or None,
+        "past_windows": max(len(closes) - hist_days, 0) if hist_days else None,
         "lookback_minutes": VRP_LOOKBACK_MINUTES,
         "zone_pct": round(VRP_ZONE_PCT * 100, 1),
         "weekend_theta_note": weekend_theta_note,
@@ -2322,6 +2335,8 @@ def get_vol_surface(symbol: str = "NIFTY", expiry: str = None):
     ))
     if not expiries:
         return {"symbol": symbol, "smile": [], "term_structure": [], "error": "no active expiry"}
+    if len(expiries) > 1 and expiries[0] == today and session_left(ts_new) <= 0:
+        expiries = expiries[1:]  # finished contract
     nearest_expiry = expiries[0]
     expiry = expiry if expiry in expiries else nearest_expiry
     expiry_date = date_type.fromisoformat(expiry)
@@ -2342,16 +2357,8 @@ def get_vol_surface(symbol: str = "NIFTY", expiry: str = None):
     # sides, OTM only (ITM premium is mostly intrinsic value and its
     # back-solved IV is noisy -- same reasoning as the VRP scanner).
     rows = by_expiry.get(expiry, [])
-    fut_price = next(
-        (r.get("last_price") for r in rows
-         if r.get("option_type") == "FUT" and (r.get("last_price") or 0) > 0),
-        None,
-    )
-    F = fut_price if fut_price else spot
-    trading_days_left = trading_days_between(today_date, expiry_date)
-    T = max(trading_days_left, 0) / 252.0
-    if T <= 0:
-        T = 0.25 / 252.0
+    T = years_left(ts_new, expiry_date)
+    F, _src = option_level(rows, T, RISK_FREE_RATE, spot)
 
     smile = []
     for r in rows:
@@ -2385,15 +2392,8 @@ def get_vol_surface(symbol: str = "NIFTY", expiry: str = None):
     for exp in expiries:
         exp_date = date_type.fromisoformat(exp)
         exp_rows = by_expiry.get(exp, [])
-        exp_fut = next(
-            (r.get("last_price") for r in exp_rows
-             if r.get("option_type") == "FUT" and (r.get("last_price") or 0) > 0),
-            None,
-        )
-        exp_trading_days = trading_days_between(today_date, exp_date)
-        exp_T = max(exp_trading_days, 0) / 252.0
-        if exp_T <= 0:
-            exp_T = 0.25 / 252.0
+        exp_T = years_left(ts_new, exp_date)
+        exp_fut, _src = option_level(exp_rows, exp_T, RISK_FREE_RATE, spot)
         atm_iv = _atm_iv_for_rows(exp_rows, spot, exp_T, forward=exp_fut)
         term_structure.append({
             "expiry": exp,
@@ -2406,7 +2406,7 @@ def get_vol_surface(symbol: str = "NIFTY", expiry: str = None):
         "expiry": expiry,
         "available_expiries": expiries,
         "spot": spot,
-        "futures": F,
+        "futures": round(F, 2),
         "zone_pct": round(VOL_SMILE_ZONE_PCT * 100, 1),
         "as_of": ts_new,
         "smile": smile,
