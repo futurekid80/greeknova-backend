@@ -106,6 +106,7 @@ def _get_positional_intelligence_uncached(min_consec: int = 0):
     supabase = get_supabase()
 
     today = now_ist.date()
+    calendar_today = today
     today_str = today.isoformat()
 
     # Get last trading day (handles weekends/holidays)
@@ -131,7 +132,13 @@ def _get_positional_intelligence_uncached(min_consec: int = 0):
             while not is_trading_day(_check):
                 _check = _check - timedelta(days=1)
         last_trading_day = _check.isoformat()
-    except:
+        # Dec 30 2026: before the open and on holidays the WHOLE page stays on the last trading day, series and expiry
+        # included. On the first morning of a new series the lists were empty, dated today and showed a 0% price change;
+        # on every other morning Volume Breakout was empty until the open.
+        if _check != today:
+            today, today_str, is_market = _check, last_trading_day, False
+    except Exception as e:
+        print(f"[PI] trading-day check failed (calendar day used): {e}")
         last_trading_day = today_str
 
     # Get expiry and series dates
@@ -256,7 +263,7 @@ def _get_positional_intelligence_uncached(min_consec: int = 0):
         # CPR is stored for next trading day — find nearest available
         cpr_res = supabase.from_("cpr_levels")\
             .select("symbol, tc, bc, width_label, width_emoji, cpr_trend, trade_date, prev_close")\
-            .gte("trade_date", today.isoformat())\
+            .gte("trade_date", calendar_today.isoformat())\
             .order("trade_date", desc=False)\
             .limit(500)\
             .execute()
@@ -486,13 +493,22 @@ def _get_positional_intelligence_uncached(min_consec: int = 0):
     try:
         from datetime import datetime as _dtw
         from services.fut_oi_final import ROLLOVER_DAYS
-        _roll_window = 0 <= (_dtw.strptime(str(expiry)[:10], "%Y-%m-%d").date() - now_ist.date()).days <= ROLLOVER_DAYS
+        _exp_d = _dtw.strptime(str(expiry)[:10], "%Y-%m-%d").date()
+        # calendar day, or the day being shown (the morning after expiry still shows the expiry day itself)
+        _roll_window = any(0 <= (_exp_d - _d0).days <= ROLLOVER_DAYS for _d0 in (calendar_today, today))
     except Exception as e:
         print(f"[PI] rollover window check failed (near-month basis kept): {e}")
 
     for sym in SYMBOLS:
         pi = pi_data.get(sym, {})
         history = sym_history.get(sym, [])
+        _rpc_oi = float(pi.get("latest_fut_oi_chg") or 0)
+        if not pi and history:
+            # Dec 30 2026: the database function skips stocks with under 3 days in the series, so on the first days of a
+            # series the latest price/OI change showed as 0. Take them from the last stored day, as it does from day 3.
+            _l = history[-1]
+            pi = {"latest_price": _l.get("close_price"), "latest_price_chg": _l.get("price_chg_pct"),
+                  "latest_fut_oi_chg": _l.get("fut_oi_chg_pct"), "latest_fut_signal": _l.get("fut_signal") or "NEUTRAL"}
         cmp = cmp_map.get(sym, float(pi.get("latest_price") or 0))
         cpr = cpr_map.get(sym, {})
 
@@ -566,7 +582,7 @@ def _get_positional_intelligence_uncached(min_consec: int = 0):
         # Nov 20 2026: rollover week. Show the near + next month OI change (what the buildup tag is judged on) when the
         # near month alone is draining hard, so the number matches the tag.
         _show_oi = float(pi.get("latest_fut_oi_chg") or 0)
-        if _show_oi <= -5:
+        if _rpc_oi <= -5:
             _roll_n += 1
         if (_show_oi <= -5 or _roll_window) and history:
             try:
@@ -881,8 +897,13 @@ def _get_positional_intelligence_uncached(min_consec: int = 0):
     vol_breakout.sort(key=lambda x: -x["vol_ratio"])
     series_buildup.sort(key=lambda x: -x["consistency_pct"])
 
+    # Trading days of this series with stored data. total_trading_days stays 0 until day 3 (the database function skips
+    # shorter histories), so the page could not tell "new series" from "no signals".
+    series_days = len({str(h["trade_date"])[:10] for hs in sym_history.values() for h in hs if str(h["trade_date"])[:10] >= str(series_start)[:10]})
+
     result = {
         "expiry": expiry,
+        "series_days": series_days,
         "series_start": series_start,
         "total_trading_days": max((p.get("total_days", 0) for p in pi_data.values()), default=0),
         "date": today_str,
