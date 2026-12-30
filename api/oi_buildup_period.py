@@ -446,7 +446,7 @@ def get_oi_buildup_period(supabase, period: str = "weekly", only_symbol: str = N
         sig_type, sig_label = classify(cumulative_oi_pct, cumulative_price_pct)
         tier = stealth_tier(cumulative_oi_pct, cumulative_price_pct)
         # OI well up with the price almost unchanged is "neutral" for the four labels, but it is exactly what Stealth looks for
-        if sig_type == "NEUTRAL" and not only_symbol and not (stealth and tier):
+        if sig_type == "NEUTRAL" and not only_symbol and not tier:
             continue
 
         actual_days = len(window)
@@ -526,6 +526,8 @@ def get_oi_buildup_period(supabase, period: str = "weekly", only_symbol: str = N
     stealth_total = sum(1 for r in results if r["stealth_tier"])
     if stealth and not only_symbol:
         results = [r for r in results if r["stealth_tier"]]  # before the top-30 cut, like the sector filter
+    elif not only_symbol:
+        results = [r for r in results if r["signal_type"] != "NEUTRAL"]
 
     # Days actually covered (the weekly view is shorter than 5 days right after a new series starts),
     # so the page header says what the numbers really span.
