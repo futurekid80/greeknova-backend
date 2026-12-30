@@ -87,7 +87,7 @@ def compare_period(reply, nse, last_day, name, skip=frozenset()):
     old = sorted({r["end_date"][:10] for r in rows} - {last_day})
     if old:
         bad.append(f"{name}: some stocks end on {_names(old)}, not {last_day}")
-    oi, px, lab, cl, n = [], [], [], [], 0
+    oi, px, lab, cl, n, n_px = [], [], [], [], 0, 0
     for r in rows:
         s, st, en = r["symbol"], r["start_date"][:10], r["end_date"][:10]
         days = [d for d in alldays if st <= d <= en]
@@ -107,6 +107,7 @@ def compare_period(reply, nse, last_day, name, skip=frozenset()):
                 0 if o[1] is None else abs(o[1] - r["cumulative_price_pct"]) / PX_TOL
         t, p = min(opts, key=lambda o: max(miss(o)))
         oi_miss, px_miss = miss((t, p))
+        n_px += p is not None
         if oi_miss > 1:
             oi.append(f"{s} {r['cumulative_oi_pct']}% (NSE {t:.1f}%)")
         if px_miss > 1:
@@ -118,6 +119,8 @@ def compare_period(reply, nse, last_day, name, skip=frozenset()):
             cl.append(f"{s} {r['close_price']} (NSE {spot})")
     if n < 0.8 * len(rows):
         bad.append(f"{name}: only {n} of {len(rows)} stocks could be compared")
+    if n_px < 0.8 * n:
+        bad.append(f"{name}: price could be compared for only {n_px} of {n} stocks")
     for label, lst in (("OI total differs", oi), ("price change differs", px), ("label points the wrong way", lab), ("closing price differs", cl)):
         if lst:
             bad.append(f"{name}: {label} for {_names(lst)}")
