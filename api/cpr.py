@@ -469,28 +469,18 @@ def compute_and_store_weekly_monthly_cpr(trade_date: str = None):
                                                                      "monthly": (prev_month_start, prev_month_end)})
     print(f"[CPR Weekly] Got weekly OHLC: {len(weekly_ohlc)}, monthly: {len(monthly_ohlc)}")
 
-    prev_weekly_map = {}
-    prev_monthly_map = {}
-    try:
-        prev_rows = supabase.from_("cpr_levels_weekly")\
-            .select("symbol, tc, bc, timeframe")\
-            .lt("trade_date", trade_date)\
-            .order("trade_date", desc=True)\
-            .limit(len(all_symbols) * 4)\
-            .execute()
-        seen_w = set()
-        seen_m = set()
-        for r in (prev_rows.data or []):
-            sym = r["symbol"]
-            tf  = r.get("timeframe")
-            if tf == "weekly" and sym not in seen_w:
-                prev_weekly_map[sym] = {"tc": float(r["tc"]), "bc": float(r["bc"])}
-                seen_w.add(sym)
-            elif tf == "monthly" and sym not in seen_m:
-                prev_monthly_map[sym] = {"tc": float(r["tc"]), "bc": float(r["bc"])}
-                seen_m.add(sym)
-    except Exception as e:
-        print(f"[CPR Weekly] Prev fetch: {e}")
+    # Dec 30 2026: the trend compares with the PREVIOUS week / month. It used to take the last stored row, which from the second day on
+    # is the same week, so every stock read "Sideways" from Tuesday (and from the 2nd trading day of a month).
+    def _before(tf, start):
+        out = {}
+        try:
+            for r in supabase.from_("cpr_levels_weekly").select("symbol, tc, bc").eq("timeframe", tf)\
+                    .lt("trade_date", start.isoformat()).order("trade_date", desc=True).limit(len(all_symbols) * 2).execute().data or []:
+                out.setdefault(r["symbol"], {"tc": float(r["tc"]), "bc": float(r["bc"])})
+        except Exception as e:
+            print(f"[CPR Weekly] Prev fetch {tf}: {e}")
+        return out
+    prev_weekly_map, prev_monthly_map = _before("weekly", this_week_monday), _before("monthly", first_of_month)
 
     records = []
 
