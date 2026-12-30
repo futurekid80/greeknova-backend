@@ -38,6 +38,7 @@ from services.black_scholes import (
     implied_vol76, bs76_price, bs76_gamma, bs76_delta, bs76_theta_per_day, bs76_vega_per_point, _norm_cdf,
 )
 from utils.market_calendar import trading_days_between
+from utils.oi_levels import PAST as OI_LEVEL_PAST, oi_levels
 from utils.option_level import days_left, implied_level, option_level, session_left, years_left
 from services.fno_universe import LOT_SIZES
 
@@ -2142,12 +2143,12 @@ def get_vrp_scan(symbol: str = "NIFTY", expiry: str = None):
         .lte("timestamp", past_cutoff)\
         .order("timestamp", desc=True).limit(1).execute()
     past_chain: dict = {}
-    past_F, past_T = None, T
+    past_F, past_T, past_raw_today = None, T, []
     if past_ts_q.data:
         past_ts = past_ts_q.data[0]["timestamp"]
         past_T = years_left(past_ts, expiry_date)
         past_raw = supabase.from_("oi_snapshots")\
-            .select("strike,option_type,last_price")\
+            .select("strike,option_type,last_price,oi")\
             .eq("symbol", symbol).eq("timestamp", past_ts).eq("expiry", expiry)\
             .execute().data or []
         # Priced on the level of THAT moment. It used to fall back to the current spot, so when Nifty fell 120 points in an
@@ -2155,6 +2156,9 @@ def get_vrp_scan(symbol: str = "NIFTY", expiry: str = None):
         past_F, _src = option_level(past_raw, past_T, RISK_FREE_RATE, None)
         if str(past_ts)[:10] != today:
             past_F = None  # first hour of the day: "60 minutes ago" would be yesterday's close
+            past_raw_today = []
+        else:
+            past_raw_today = past_raw
         for r in past_raw:
             if r.get("option_type") in ("CE", "PE") and (r.get("last_price") or 0) > 0:
                 past_chain[(float(r["strike"]), r["option_type"])] = r["last_price"]
@@ -2256,6 +2260,12 @@ def get_vrp_scan(symbol: str = "NIFTY", expiry: str = None):
         c["iv_percentile"] = pctile
         c["iv_percentile_sessions"] = sessions
 
+    levels = None
+    try:
+        levels = oi_levels([r for r in chain_raw if r.get("expiry") == expiry], past_raw_today, spot)
+    except Exception as e:
+        print(f"[vrp_scan] OI levels left out: {e}")
+
     # Full ladder per side, ordered by distance from spot (near-ATM first)
     # -- not pre-filtered to a skew-biased top-N, so the real spread across
     # the sellable zone is visible, not just its outer edge.
@@ -2290,6 +2300,8 @@ def get_vrp_scan(symbol: str = "NIFTY", expiry: str = None):
         "lookback_minutes": VRP_LOOKBACK_MINUTES,
         "zone_pct": round(VRP_ZONE_PCT * 100, 1),
         "weekend_theta_note": weekend_theta_note,
+        "oi_levels": levels,
+        "oi_levels_past": OI_LEVEL_PAST.get(symbol) if expiry == nearest_expiry else None,
         "call_wall": call_wall_now,
         "call_wall_status": call_wall_status,   # "HOLDING" | "ERODING" | None (not enough history yet)
         "put_wall": put_wall_now,
