@@ -38,7 +38,7 @@ from services.black_scholes import (
     implied_vol76, bs76_price, bs76_gamma, bs76_delta, bs76_theta_per_day, bs76_vega_per_point, _norm_cdf,
 )
 from utils.market_calendar import trading_days_between
-from utils.option_level import days_left, option_level, session_left, years_left
+from utils.option_level import days_left, implied_level, option_level, session_left, years_left
 from services.fno_universe import LOT_SIZES
 
 import httpx
@@ -602,7 +602,9 @@ def _compute_gamma_exposure(date: str = None):
             T = 0.25 / 252.0
 
         fut_price = fut_map.get((sym, expiry))
-        F = fut_price if (fut_price and fut_price > 0) else spot
+        # Dec 30 2026: weekly index expiries have no future. Spot in its place tilted call gamma against put gamma: the
+        # short/long gamma label was wrong in 13 of 37 weekly Nifty/Sensex snapshots (walls were right).
+        F = fut_price if (fut_price and fut_price > 0) else (implied_level(chain, T, RISK_FREE_RATE, spot) or spot)
 
         per_strike: dict = {}  # strike -> {"CE": gex, "PE": gex}
         iv_by_strike: dict = {}  # strike -> {"CE": iv, "PE": iv}
@@ -1687,7 +1689,8 @@ def get_gex_by_strike(symbol: str = "NIFTY", date: str = None):
          if r.get("expiry") == expiry and r.get("option_type") == "FUT" and (r.get("last_price") or 0) > 0),
         None,
     )
-    F = fut_price if fut_price else spot
+    F = fut_price if fut_price else (  # weekly expiry: same rule as _compute_gamma_exposure
+        implied_level([r for r in chain_raw if r.get("expiry") == expiry], T, RISK_FREE_RATE, spot) or spot)
 
     per_strike: dict = {}
     for r in chain_raw:

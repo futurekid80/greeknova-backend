@@ -66,7 +66,7 @@ def run(sb, dry_run=False):
         except Exception as e:
             return {"skipped": f"no backup table ({str(e)[:80]})"}
     old = _pages(lambda a, b: sb.from_("strike_iv_daily").select("id,trade_date,symbol,expiry,strike,option_type,iv,pct_from_spot")
-                 .lt("trade_date", "2026-12-30").order("id").range(a, b))
+                 .lt("trade_date", "2026-12-31").order("id").range(a, b))
     groups = {}
     for r in old:
         groups.setdefault((str(r["trade_date"])[:10], r["symbol"]), []).append(r)
