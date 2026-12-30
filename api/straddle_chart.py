@@ -15,7 +15,30 @@ is always "the straddle I entered at strike X," so the strike is picked
 once (default: nearest the current price when the page opens) and held fixed; the caller
 can override it via the `strike` param once they see the available list.
 """
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone, timedelta, date as date_type
+
+CACHE_SECONDS = 60
+_cache: dict = {}
+
+
+def _expiry_rows(supabase, symbol, expiry, date):
+    """The whole day's CE/PE rows of one expiry, four pages at a time, oldest first."""
+    def page(n):
+        return supabase.from_("oi_snapshots").select("timestamp, strike, option_type, last_price") \
+            .eq("symbol", symbol).eq("expiry", expiry).in_("option_type", ["CE", "PE"]) \
+            .gte("timestamp", f"{date}T00:00:00+00:00").lt("timestamp", f"{date}T23:59:59+00:00") \
+            .order("timestamp").order("strike").order("option_type").range(n * 1000, n * 1000 + 999).execute().data or []
+    rows = []
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for start in range(0, 200, 4):
+            pages = list(pool.map(page, range(start, start + 4)))
+            for p in pages:
+                rows.extend(p)
+            if any(len(p) < 1000 for p in pages):
+                break
+    return rows
 
 
 def _build_points(strike_rows):
@@ -117,55 +140,32 @@ def get_straddle_chart(symbol: str = "NIFTY", strike: float = None, expiry: str 
 
     today = datetime.now(timezone.utc).date()
 
-    if not date:
-        date = today.isoformat()
+    # Dec 30 2026: only the expiry on screen is read, a few pages at a time. It used to read every expiry of the day one page after
+    # another (32 requests for Nifty), which took about 8 seconds by the close. Same rows for that expiry, so same figures.
+    last = supabase.from_("oi_snapshots").select("timestamp").eq("symbol", symbol) \
+        .gte("timestamp", f"{(today - timedelta(days=6)).isoformat()}T00:00:00+00:00") \
+        .order("timestamp", desc=True).limit(1).execute().data
+    if not last:
+        return {"error": f"No data for {symbol} on {today.isoformat()}"}
+    last_ts = last[0]["timestamp"]
+    date = last_ts[:10]  # the last day with data
+    key = (symbol, strike, expiry, last_ts)
+    hit = _cache.get(key)
+    if hit and time.time() - hit[0] < CACHE_SECONDS:
+        return hit[1]
 
-    # Find last available trading date with data (same pattern as oi_profile.py)
-    for i in range(7):
-        check = (today - timedelta(days=i)).isoformat()
-        r = supabase.from_("oi_snapshots")\
-            .select("timestamp")\
-            .eq("symbol", symbol)\
-            .gte("timestamp", f"{check}T00:00:00+00:00")\
-            .lt("timestamp",  f"{check}T23:59:59+00:00")\
-            .limit(1).execute()
-        if r.data:
-            date = check
-            break
-
-    # Fetch the WHOLE day's CE/PE rows for this symbol, paginated (same
-    # pagination pattern as oi_profile.py / pcr_trend.py / positional_intelligence.py
-    # -- indices alone run ~50 strikes x up to 3 expiries x ~75 snapshots/day,
-    # comfortably into five figures of rows).
-    all_rows = []
-    for offset in range(0, 200000, 1000):
-        batch = supabase.from_("oi_snapshots")\
-            .select("timestamp, strike, option_type, oi, last_price, expiry")\
-            .eq("symbol", symbol)\
-            .in_("option_type", ["CE", "PE"])\
-            .gte("timestamp", f"{date}T00:00:00+00:00")\
-            .lt("timestamp",  f"{date}T23:59:59+00:00")\
-            .order("timestamp", desc=False)\
-            .range(offset, offset + 999)\
-            .execute()
-        if not batch.data:
-            break
-        all_rows.extend(batch.data)
-        if len(batch.data) < 1000:
-            break
-
-    if not all_rows:
-        return {"error": f"No data for {symbol} on {date}"}
-
+    # From the day's first captures: the newest one may still be half written, with an expiry missing
+    listed = supabase.from_("oi_snapshots").select("expiry").eq("symbol", symbol).in_("option_type", ["CE", "PE"]) \
+        .gte("timestamp", f"{date}T00:00:00+00:00").order("timestamp").limit(1000).execute().data or []
     today_str = date_type.today().isoformat()
-    available_expiries = sorted(set(
-        r["expiry"] for r in all_rows if r["expiry"] and r["expiry"] >= today_str
-    ))
+    available_expiries = sorted({r["expiry"] for r in listed if r["expiry"] and r["expiry"] >= today_str})
     active_expiry = expiry or (available_expiries[0] if available_expiries else None)
     if not active_expiry:
         return {"error": "No active expiry found"}
 
-    exp_rows = [r for r in all_rows if r["expiry"] == active_expiry]
+    exp_rows = _expiry_rows(supabase, symbol, active_expiry, date)
+    if not exp_rows:
+        return {"error": f"No data for {symbol} on {date}"}
 
     available_strikes = sorted(set(float(r["strike"]) for r in exp_rows if r.get("strike")))
     if not available_strikes:
@@ -257,7 +257,7 @@ def get_straddle_chart(symbol: str = "NIFTY", strike: float = None, expiry: str 
     except Exception as e:
         print(f"[straddle] reading failed (chart still shown): {e}")
 
-    return {
+    out = {
         "symbol":             symbol,
         "date":               date,
         "expiry":             active_expiry,
@@ -272,3 +272,7 @@ def get_straddle_chart(symbol: str = "NIFTY", strike: float = None, expiry: str 
         "fut_vwap":           fut_vwap,
         "read":               read,
     }
+    for k in [k for k, v in list(_cache.items()) if time.time() - v[0] > CACHE_SECONDS]:
+        _cache.pop(k, None)
+    _cache[key] = (time.time(), out)
+    return out
