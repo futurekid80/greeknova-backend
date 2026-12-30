@@ -245,6 +245,15 @@ def sync_official_close(sb, trade_date, dry_run=False):
     except Exception as e:
         idx = {"error": str(e)[:200]}
 
+    # Weekly and monthly levels: built from the daily bars, which are final by now (indices were corrected just above)
+    period = None
+    if not dry_run and nxt >= today_ist():
+        try:
+            from api.cpr import compute_and_store_weekly_monthly_cpr
+            period = compute_and_store_weekly_monthly_cpr(nxt.isoformat())
+        except Exception as e:
+            period = {"error": str(e)[:200]}
+
     failed = []
 
     def _w(j):
@@ -255,6 +264,8 @@ def sync_official_close(sb, trade_date, dry_run=False):
     if not dry_run and jobs:
         with ThreadPoolExecutor(6) as ex:
             list(ex.map(_w, jobs))
+        from utils.final_price import clear_final_price_cache
+        clear_final_price_cache()
         try:
             if d == today_ist():
                 from services.fut_oi_final import refresh_eod_caches
@@ -267,5 +278,5 @@ def sync_official_close(sb, trade_date, dry_run=False):
         except Exception as e:
             print(f"[official_close_sync] cache refresh failed (non-fatal): {e}")
     big = sorted(bad, key=lambda b: -abs(float(b[3] or 0) - b[4]))[:8]
-    return {"date": trade_date, "compared": n, "summary_fixed": len(bad), "cpr_fixed": n_cpr, "indices": idx, "signal_basis": basis, "signal_changes": flips,
+    return {"date": trade_date, "compared": n, "summary_fixed": len(bad), "cpr_fixed": n_cpr, "indices": idx, "weekly_monthly_cpr": period, "signal_basis": basis, "signal_changes": flips,
             "largest": [f"{b[0]} {b[3]}% -> {b[4]}%" for b in big], "failed": failed[:5], "dry_run": dry_run}

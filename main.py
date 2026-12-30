@@ -913,8 +913,11 @@ async def lifespan(app: FastAPI):
                 refresh_eod_caches(_gs3())
         except Exception as e:
             print(f"[fut_oi_final] nightly job failed: {e}")
-    # NSE publishes the F&O file in the evening; try three times so a late file is still picked up.
-    for _h, _m, _id in ((19, 15, "fut_oi_final_1"), (20, 30, "fut_oi_final_2"), (22, 0, "fut_oi_final_3")):
+    # NSE publishes the F&O file in the evening, at a different time every day. Dec 30 2026: it was not out at 19:15 and the next try
+    # was only at 20:30, so members waited over an hour. Now a small check every 15 minutes or so; it stops once the file is written.
+    # The times keep clear of 19:30 / 21:30 (official closes) and 20:45 (evening check), which write the same rows.
+    for _h, _m in ((18, 45), (19, 0), (19, 15), (19, 40), (19, 55), (20, 10), (20, 25), (21, 0), (21, 15), (21, 45), (22, 0), (22, 30)):
+        _id = f"fut_oi_final_{_h}{_m:02d}"
         scheduler.add_job(_run_fut_oi_final_nightly, "cron", hour=_h, minute=_m, timezone="Asia/Kolkata",
                           id=_id, misfire_grace_time=900)
 
@@ -3374,8 +3377,15 @@ def index_data():
     cache_ttl = 60 if _market_hours_now else 600
     cache = getattr(index_data, '_cache', None)
     cache_time = getattr(index_data, '_cache_time', 0)
+    # Dec 30 2026: official closes for the price on the cards after hours; "cmps" stays the price the options were read at.
+    # Added on the way out, so a saved copy never carries last night's close into the session.
+    def _with_closes(res):
+        from utils.final_price import official_closes
+        _oc = official_closes(get_supabase())
+        return {**res, "closes": {k: _oc[k] for k in ("NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "SENSEX") if k in _oc}}
+
     if cache and (time.time() - cache_time) < cache_ttl:
-        return cache
+        return _with_closes(cache)
 
     supabase = get_supabase()
     try:
@@ -3480,7 +3490,7 @@ def index_data():
         result = {"timestamp": ts, "rows": rows, "cmps": cmps.data or []}
         index_data._cache = result
         index_data._cache_time = time.time()
-        return result
+        return _with_closes(result)
     except Exception as e:
         print(f"[INDEX-DATA] Error: {e}")
         return {"timestamp": None, "rows": [], "cmps": []}
@@ -3866,16 +3876,16 @@ def data_status():
         ref = today
     else:
         ref = get_prev_trading_day(today)
-    written = None
+    # Both have to be in: the futures OI file and the official closes. OI can now arrive first (from 18:45), closes at 19:30.
+    got = {}
     try:
-        r = get_supabase().from_("job_status").select("detail,last_run_at").eq("job_name", "fut_oi_final").limit(1).execute().data or []
-        if r:
-            written = (r[0].get("detail") or "")[:10]
-            at = r[0].get("last_run_at")
+        for r in get_supabase().from_("job_status").select("job_name,detail,last_run_at").in_("job_name", ["fut_oi_final", "bars_final"]).execute().data or []:
+            got[r["job_name"]] = ((r.get("detail") or "")[:10], str(r.get("last_run_at") or ""))
     except Exception as e:
         print(f"[data-status] read failed: {e}")
-    if written and written >= ref.isoformat():
-        return {"state": "final", "for_date": ref.isoformat()}
+    if len(got) == 2 and all(d >= ref.isoformat() for d, _ in got.values()):
+        return {"state": "final", "for_date": ref.isoformat(),
+                "at": max(t for _, t in got.values()) if all(d == ref.isoformat() for d, _ in got.values()) else None}
     return {"state": "finalising" if ref == today else "provisional", "for_date": ref.isoformat()}
 
 

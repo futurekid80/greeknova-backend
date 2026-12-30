@@ -490,6 +490,8 @@ def _get_eod_pulse(supabase):
         if r["symbol"] not in seen:
             cmp_map[r["symbol"]] = float(r["cmp"])
             seen.add(r["symbol"])
+    from utils.final_price import official_closes
+    cmp_map.update(official_closes(supabase))
 
     try:
         from utils.corp_action import flagged_days

@@ -53,6 +53,9 @@ def get_max_pain_all():
             if cmp_data.data:
                 cmp_map[symbol] = cmp_data.data[0]["cmp"]
 
+    from utils.final_price import official_closes
+    cmp_map.update(official_closes(supabase))  # after hours: distance from the official close
+
     for symbol in symbols:
         all_rows = [r for r in data if r["symbol"] == symbol]
 

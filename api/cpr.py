@@ -326,6 +326,93 @@ def compute_and_store_cpr(trade_date: str = None):
     return {"stored": len(records), "trade_date": trade_date}
 
 
+def _bars_on_todays_scale(rows, stored, factors):
+    """[(day, high, low, close)] of one symbol on today's price scale, oldest first.
+
+    The bars are NSE's own, with one catch: some history came adjusted for a dividend (GAIL before 22 Dec 2026, about 2.7% too low),
+    which NSE does not do. The day's official close in the summary gives the size of it. Bars from before a split or bonus are
+    normally on the new scale already; if the jump is still visible in them they are divided by the factor."""
+    out = []
+    for r in sorted(rows, key=lambda x: str(x["trade_date"])):
+        d, h, l, c = str(r["trade_date"])[:10], float(r["high"] or 0), float(r["low"] or 0), float(r["close"] or 0)
+        if min(h, l, c) <= 0:
+            continue
+        k = float(stored.get(d) or 0) / c
+        if 0.9 < k < 1.1 and abs(k - 1) > 0.0005:
+            h, l, c = h * k, l * k, c * k
+        out.append((d, h, l, c))
+    for day, f in factors or ():
+        before = [x for x in out if x[0] < day]
+        after = [x for x in out if x[0] >= day]
+        if before and after and abs(before[-1][3] / after[0][3] / f - 1) < 0.25 and abs(f - 1) > 0.3:
+            out = [(d, h / f, l / f, c / f) for d, h, l, c in before] + after
+    return out
+
+
+def _period_ohlc(supabase, symbols, periods):
+    """[{symbol: {high, low, close}} for each period], from the official daily bars.
+
+    Dec 30 2026: this used the 5-minute prices, whose last one is from before the closing auction (24 Dec: Nifty 25263.65 against the
+    official 25280.40), which miss highs and lows between two readings, and which only start on the day a stock joined F&O.
+    They are now used only for a day whose bar has not arrived."""
+    from utils.corp_action import split_adjust, split_factors
+    from utils.market_calendar import is_trading_day
+    splits = split_factors(supabase)
+    lo = min(a for a, _ in periods.values()).isoformat()
+    hi = max(b for _, b in periods.values()).isoformat()
+
+    def _all(table, cols):
+        rows, off = [], 0
+        while True:
+            got = supabase.from_(table).select(cols).gte("trade_date", lo).lte("trade_date", hi)\
+                .order("trade_date").order("symbol").range(off, off + 999).execute().data or []
+            rows.extend(got)
+            if len(got) < 1000:
+                return rows
+            off += 1000
+    bars, stored = {}, {}
+    for r in _all("spot_daily_bars", "symbol,trade_date,high,low,close"):
+        bars.setdefault(r["symbol"], []).append(r)
+    for r in _all("daily_oi_summary", "symbol,trade_date,close_price"):
+        stored.setdefault(r["symbol"], {})[str(r["trade_date"])[:10]] = r.get("close_price")
+
+    today = datetime.now(__import__("pytz").timezone("Asia/Kolkata")).date()
+    days, d = [], date_type.fromisoformat(lo)
+    while d <= min(date_type.fromisoformat(hi), today):
+        if is_trading_day(d):
+            days.append(d)
+        d += timedelta(days=1)
+
+    result, gaps = [], 0
+    by_symbol = {s: {x[0]: x[1:] for x in _bars_on_todays_scale(bars.get(s, []), stored.get(s, {}), splits.get(s))} for s in symbols}
+    for sym in symbols:
+        have = by_symbol[sym]
+        for d in days:
+            if d.isoformat() in have:
+                continue
+            try:
+                rows = supabase.from_("cmp_prices").select("cmp").eq("symbol", sym)\
+                    .gte("timestamp", f"{d.isoformat()}T00:00:00+00:00")\
+                    .lt("timestamp", f"{(d + timedelta(days=1)).isoformat()}T00:00:00+00:00")\
+                    .order("timestamp").limit(1000).execute().data or []
+                c = [split_adjust(float(r["cmp"]), d.isoformat(), splits.get(sym)) for r in rows if r.get("cmp")]
+                if c:
+                    have[d.isoformat()] = (max(c), min(c), c[-1])
+                    gaps += 1
+            except Exception as e:
+                print(f"[CPR Weekly] {sym} {d}: {e}")
+    if gaps:
+        print(f"[CPR Weekly] {gaps} stock-days without a daily bar were taken from the 5-minute prices")
+    for a, b in periods.values():
+        out = {}
+        for sym in symbols:
+            x = [v for k, v in sorted(by_symbol[sym].items()) if a.isoformat() <= k <= b.isoformat()]
+            if x:
+                out[sym] = {"high": round(max(v[0] for v in x), 2), "low": round(min(v[1] for v in x), 2), "close": round(x[-1][2], 2)}
+        result.append(out)
+    return result
+
+
 def compute_and_store_weekly_monthly_cpr(trade_date: str = None):
     """
     Computes weekly and monthly CPR levels.
@@ -378,58 +465,9 @@ def compute_and_store_weekly_monthly_cpr(trade_date: str = None):
     print(f"[CPR Weekly] Week range: {week_start} to {week_end}")
     print(f"[CPR Weekly] Month range: {prev_month_start} to {prev_month_end}")
 
-    weekly_ohlc  = {}
-    monthly_ohlc = {}
-
-    # BUG FIX (Oct 23 2026): same root cause as compute_and_store_cpr() --
-    # kite.historical_data() has no real permission on this API key, so
-    # this derives weekly/monthly OHLC from cmp_prices ticks instead.
-    week_start_ts  = f"{week_start.isoformat()}T00:00:00+00:00"
-    week_end_ts    = (week_end + timedelta(days=1)).isoformat() + "T00:00:00+00:00"
-    month_start_ts = f"{prev_month_start.isoformat()}T00:00:00+00:00"
-    month_end_ts   = (prev_month_end + timedelta(days=1)).isoformat() + "T00:00:00+00:00"
-
-    # Dec 23 2026: prices from before a split / bonus are brought to today's scale (BOSCHLTD 23 Dec: 1 old share = 20 new)
-    from utils.corp_action import split_adjust as _adj, split_factors
-    _splits = split_factors(supabase)
-
-    for sym in all_symbols:
-        try:
-            week_rows = supabase.from_("cmp_prices")\
-                .select("cmp, timestamp")\
-                .eq("symbol", sym)\
-                .gte("timestamp", week_start_ts)\
-                .lt("timestamp", week_end_ts)\
-                .order("timestamp")\
-                .limit(5000)\
-                .execute()
-            week_cmps = [_adj(float(r["cmp"]), str(r["timestamp"])[:10], _splits.get(sym)) for r in (week_rows.data or []) if r.get("cmp")]
-            if week_cmps:
-                weekly_ohlc[sym] = {
-                    "high":  max(week_cmps),
-                    "low":   min(week_cmps),
-                    "close": week_cmps[-1],
-                }
-
-            month_rows = supabase.from_("cmp_prices")\
-                .select("cmp, timestamp")\
-                .eq("symbol", sym)\
-                .gte("timestamp", month_start_ts)\
-                .lt("timestamp", month_end_ts)\
-                .order("timestamp")\
-                .limit(20000)\
-                .execute()
-            month_cmps = [_adj(float(r["cmp"]), str(r["timestamp"])[:10], _splits.get(sym)) for r in (month_rows.data or []) if r.get("cmp")]
-            if month_cmps:
-                monthly_ohlc[sym] = {
-                    "high":  max(month_cmps),
-                    "low":   min(month_cmps),
-                    "close": month_cmps[-1],
-                }
-        except Exception as e:
-            print(f"[CPR Weekly] {sym}: {e}")
-
-    print(f"[CPR Weekly] Got weekly OHLC: {len(weekly_ohlc)}, monthly: {len(monthly_ohlc)} (source: cmp_prices)")
+    weekly_ohlc, monthly_ohlc = _period_ohlc(supabase, all_symbols, {"weekly": (week_start, week_end),
+                                                                     "monthly": (prev_month_start, prev_month_end)})
+    print(f"[CPR Weekly] Got weekly OHLC: {len(weekly_ohlc)}, monthly: {len(monthly_ohlc)}")
 
     prev_weekly_map = {}
     prev_monthly_map = {}
@@ -578,6 +616,8 @@ def get_cpr_scanner_timeframe(timeframe: str = "daily"):
         if r["symbol"] not in seen:
             cmp_map[r["symbol"]] = float(r["cmp"])
             seen.add(r["symbol"])
+    from utils.final_price import official_closes
+    cmp_map.update(official_closes(supabase))
 
     results = []
     for row in rows.data:
@@ -749,6 +789,8 @@ def get_cpr_scanner():
         if r["symbol"] not in seen_cmp:
             cmp_map[r["symbol"]] = float(r["cmp"])
             seen_cmp.add(r["symbol"])
+    from utils.final_price import official_closes
+    cmp_map.update(official_closes(supabase))  # after hours: the official close, not our 15:37 price
 
     active_signals = _get_uoa_signals_cached()
 
