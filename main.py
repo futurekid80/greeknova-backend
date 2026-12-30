@@ -1191,6 +1191,17 @@ async def lifespan(app: FastAPI):
             misfire_grace_time=600
         )
 
+    # Dec 31 2026: previous MCX closes for the Pre-Market Brief, taken while MCX is still trading (see save_mcx_prev_close)
+    def _run_mcx_prev_close():
+        try:
+            from api.premarket_brief import save_mcx_prev_close
+            from utils.db import get_supabase as _gsm
+            print(f"[Premarket] MCX previous closes saved: {save_mcx_prev_close(_gsm())}")
+        except Exception as e:
+            print(f"[Premarket] MCX previous closes not saved: {e}")
+    scheduler.add_job(_run_mcx_prev_close, "cron", day_of_week="mon-fri", hour=22, minute=50, timezone="Asia/Kolkata",
+                      id="mcx_prev_close", misfire_grace_time=1800)
+
     # ── CommodityNova scheduler ────────────────────────────────────────────
     try:
         from services.kite_auth import get_kite_client

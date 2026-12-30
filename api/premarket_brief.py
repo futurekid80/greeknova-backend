@@ -9,11 +9,11 @@ GIFT Nifty is fetched via Kite's NSEIX exchange segment (NOT the regular NSE/BSE
 NFO/CDS/BCD/MCX segments — this is Zerodha's separate GIFT City/NSE IX access,
 easy to miss since it's not in the standard instrument dump).
 
-Commodities use yfinance — free, no API key, same approach used in a prior
-project (MCIS). Worth remembering this is an unofficial/free source, not a
-licensed institutional feed — fine for a quick glance, not for anything mission
-critical.
+Commodities are MCX near-month futures from Zerodha (31 Dec 2026). They used to
+come from Yahoo, whose prices were 2-5% away from the real ones.
 """
+import json
+import time
 from datetime import datetime, timedelta
 from concurrent.futures import ThreadPoolExecutor
 
@@ -92,61 +92,80 @@ def _get_gift_nifty(supabase, last_trading_day: str):
         return None
 
 
-def _get_commodities():
-    # Nov 26 2026: paused. Yahoo's futures quotes gave prices 2-5% away from the real settlements and day changes of
-    # +4% to +8% when the real moves were about +2% (reported by a member). The page shows nothing for this card
-    # rather than wrong numbers. Set PREMARKET_COMMODITIES=1 to switch it back on once the source is fixed.
-    import os
-    if os.getenv("PREMARKET_COMMODITIES", "0") != "1":
+# Dec 31 2026: MCX near-month futures through the same Zerodha connection as everything else, in rupees.
+_COMMODITIES = (("GOLD", "Gold", "per 10 g"), ("SILVER", "Silver", "per kg"), ("CRUDEOIL", "Crude Oil", "per barrel"))
+_MCX_JOB = "mcx_prev_close"
+_mcx_cache = {"t": 0.0, "v": []}
+
+
+def _mcx_quotes(supabase, today):
+    """[(name, label, unit, contract, quote)] of the contracts the MCX page uses; an expired one is left out."""
+    from services.kite_auth import get_kite_client
+    rows = supabase.from_("mcx_instruments_cache").select("commodity,futures_symbol,expiry_date").execute().data or []
+    sym = {r["commodity"]: r["futures_symbol"] for r in rows
+           if r.get("futures_symbol") and str(r.get("expiry_date") or "")[:10] >= today.isoformat()}
+    want = [x for x in _COMMODITIES if x[0] in sym]
+    if not want:
         return []
+    q = get_kite_client().quote([sym[x[0]] for x in want]) or {}
+    return [(*x, sym[x[0]], q[sym[x[0]]]) for x in want if (q.get(sym[x[0]]) or {}).get("last_price")]
+
+
+def _traded_on(q):
+    t = q.get("last_trade_time") or q.get("timestamp")
+    return str(t)[:10] if t else ""
+
+
+def save_mcx_prev_close(supabase, now=None):
+    """Every evening while MCX trades: note the previous close behind each day change.
+
+    By next morning Zerodha has moved "previous close" on to last night's close, so the change would read 0.00% exactly when this
+    page is used. The note keeps last night's change readable until MCX opens at 9:00."""
+    import pytz
+    now = now or datetime.now(pytz.timezone("Asia/Kolkata"))
+    day = now.date().isoformat()
+    out = {c: [day, float(q["ohlc"]["close"])] for _, _, _, c, q in _mcx_quotes(supabase, now.date())
+           if _traded_on(q) == day and (q.get("ohlc") or {}).get("close")}
+    if out:
+        supabase.from_("job_status").upsert({"job_name": _MCX_JOB, "status": "success", "detail": json.dumps(out),
+                                             "last_run_at": now.isoformat(), "records_count": len(out)}).execute()
+    return out
+
+
+def _get_commodities(supabase, today):
+    if _mcx_cache["v"] and time.time() - _mcx_cache["t"] < 60:
+        return _mcx_cache["v"]
     try:
-        import yfinance as yf
-    except ImportError:
-        print("[Premarket] yfinance not installed — skipping commodities")
+        quotes = _mcx_quotes(supabase, today)
+        saved = {}
+        try:
+            r = supabase.from_("job_status").select("detail").eq("job_name", _MCX_JOB).limit(1).execute().data or []
+            saved = json.loads(r[0]["detail"]) if r and r[0].get("detail") else {}
+        except Exception as e:
+            print(f"[Premarket] saved MCX closes not read: {e}")
+        out = []
+        for _, label, unit, contract, q in quotes:
+            ltp, prev = float(q["last_price"]), float((q.get("ohlc") or {}).get("close") or 0)
+            traded = _traded_on(q)
+            note = saved.get(contract)
+            if note and note[0] == traded:
+                prev = float(note[1])  # the price on screen is still from the evening the note was made
+            elif traded < today.isoformat():
+                prev = 0  # an earlier session and no note of its previous close: show the price without a change
+            out.append({"name": label, "unit": unit, "ticker": contract, "ltp": ltp, "traded_on": traded,
+                        "change": round(ltp - prev, 2) if prev else None,
+                        "pct_change": round((ltp / prev - 1) * 100, 2) if prev else None})
+        _mcx_cache.update(t=time.time(), v=out)
+        return out
+    except Exception as e:
+        print(f"[Premarket] MCX prices not read: {e}")
         return []
 
-    tickers = {
-        "Gold": "GC=F",
-        "Silver": "SI=F",
-        "Crude (Brent)": "BZ=F",
-        "Crude (WTI)": "CL=F",
-    }
-    # PERF FIX (Sep 12 2026): these 4 yfinance calls used to run one after
-    # another -- each is its own blocking network round trip to Yahoo
-    # Finance, so this alone could take several seconds. They're
-    # independent of each other, so fetch them concurrently instead.
-    def _fetch_one(item):
-        name, ticker = item
-        try:
-            t = yf.Ticker(ticker)
-            info = dict(t.fast_info)
-            ltp = info.get("lastPrice")
-            prev_close = info.get("previousClose")
-            if ltp is None or prev_close is None:
-                return None
-            change = round(ltp - prev_close, 2)
-            pct = round(change / prev_close * 100, 2) if prev_close else 0
-            return {
-                "name": name,
-                "ticker": ticker,
-                "ltp": round(ltp, 2),
-                "change": change,
-                "pct_change": pct,
-            }
-        except Exception as e:
-            print(f"[Premarket] Commodity fetch failed for {name} ({ticker}): {e}")
-            return None
 
-    order = list(tickers.keys())
-    with ThreadPoolExecutor(max_workers=len(tickers)) as ex:
-        fetched = dict(zip(order, ex.map(_fetch_one, tickers.items())))
-    return [fetched[name] for name in order if fetched[name] is not None]
-
-
-def get_premarket_brief(supabase) -> dict:
+def get_premarket_brief(supabase, now_ist=None) -> dict:
     import pytz
     ist = pytz.timezone("Asia/Kolkata")
-    now_ist = datetime.now(ist)
+    now_ist = now_ist or datetime.now(ist)
     today = now_ist.date()
 
     from utils.market_calendar import is_trading_day
@@ -165,6 +184,20 @@ def get_premarket_brief(supabase) -> dict:
         check -= timedelta(days=1)
     last_trading_day = check.isoformat()
 
+    # Dec 31 2026: that is right in the morning but not in the evening. At 22:52 on 30 Dec the page still said "Based on Tue 29 Dec",
+    # showed the FII/DII of the 29th and measured GIFT Nifty against the 29th's close, beside index prices of the 30th. Each part now
+    # moves on to today as soon as today's own figure exists.
+    closed_today = is_trading_day(today) and (now_ist.hour, now_ist.minute) >= (15, 45)
+    gift_day = today.isoformat() if closed_today else last_trading_day
+    base_day = last_trading_day
+    if closed_today:
+        try:
+            from utils.final_price import official_closes
+            if official_closes(supabase, now_ist):
+                base_day = today.isoformat()
+        except Exception as e:
+            print(f"[Premarket] today's closes not checked: {e}")
+
     # PERF FIX (Sep 12 2026): GIFT Nifty, commodities, EOD-report reuse,
     # positional-intelligence reuse, and index levels are five independent
     # data pulls that used to run strictly one after another -- each
@@ -173,22 +206,40 @@ def get_premarket_brief(supabase) -> dict:
     # Run them concurrently instead.
 
     def _fetch_fii_dii():
+        upto = today.isoformat() if closed_today else last_trading_day
+        fii_dii, high_delivery, delivery_day = None, [], None
         try:
-            from api.eod_report import get_eod_report
-            eod = get_eod_report(supabase, last_trading_day)
-            cash_flow = eod.get("cash_flow", {})
-            fii_dii = None
-            if cash_flow.get("FII") or cash_flow.get("DII"):
-                fii_dii = {
-                    "fii_net": cash_flow.get("FII", {}).get("net"),
-                    "dii_net": cash_flow.get("DII", {}).get("net"),
-                    "date": last_trading_day,
-                }
-            high_delivery = eod.get("delivery", {}).get("high_delivery", [])[:8]
-            return fii_dii, high_delivery
+            r = supabase.from_("fii_dii_cash").select("trade_date,fii_net,dii_net")\
+                .gte("trade_date", last_trading_day).lte("trade_date", upto)\
+                .order("trade_date", desc=True).limit(2).execute().data or []
+            r = [x for x in r if x.get("fii_net") is not None]
+            if r:
+                fii_dii = {"fii_net": float(r[0]["fii_net"]), "dii_net": float(r[0]["dii_net"]) if r[0].get("dii_net") is not None else None,
+                           "date": str(r[0]["trade_date"])[:10]}
         except Exception as e:
-            print(f"[Premarket] EOD report reuse failed: {e}")
-            return None, []
+            print(f"[Premarket] FII/DII not read: {e}")
+        if not fii_dii:
+            # Not stored yet: the EOD report also knows how to ask NSE for the last session's figures
+            try:
+                from api.eod_report import get_eod_report
+                cash = get_eod_report(supabase, last_trading_day).get("cash_flow", {})
+                if cash.get("FII") or cash.get("DII"):
+                    fii_dii = {"fii_net": cash.get("FII", {}).get("net"), "dii_net": cash.get("DII", {}).get("net"), "date": last_trading_day}
+            except Exception as e:
+                print(f"[Premarket] EOD report reuse failed: {e}")
+        try:
+            for d in ([upto, last_trading_day] if upto != last_trading_day else [upto]):
+                rows = supabase.from_("delivery_data").select("symbol,delivery_pct,deliverable_qty").eq("trade_date", d)\
+                    .order("delivery_pct", desc=True).limit(8).execute().data or []
+                if rows:
+                    delivery_day = d
+                    high_delivery = [{"symbol": x["symbol"], "delivery_pct": float(x["delivery_pct"] or 0),
+                                      "deliverable_L": round(float(x["deliverable_qty"] or 0) / 100000, 1)}
+                                     for x in rows if float(x["delivery_pct"] or 0) >= 60]
+                    break
+        except Exception as e:
+            print(f"[Premarket] delivery not read: {e}")
+        return fii_dii, high_delivery, delivery_day
 
     def _fetch_overnight_conviction():
         try:
@@ -245,20 +296,21 @@ def get_premarket_brief(supabase) -> dict:
         return index_levels
 
     with ThreadPoolExecutor(max_workers=5) as ex:
-        f_gift        = ex.submit(_get_gift_nifty, supabase, last_trading_day)
-        f_commodities = ex.submit(_get_commodities)
+        f_gift        = ex.submit(_get_gift_nifty, supabase, gift_day)
+        f_commodities = ex.submit(_get_commodities, supabase, today)
         f_fii_dii     = ex.submit(_fetch_fii_dii)
         f_conviction  = ex.submit(_fetch_overnight_conviction)
         f_levels      = ex.submit(_fetch_index_levels)
 
         gift_nifty = f_gift.result()
         commodities = f_commodities.result()
-        fii_dii, high_delivery = f_fii_dii.result()
+        fii_dii, high_delivery, delivery_day = f_fii_dii.result()
         overnight_conviction = f_conviction.result()
         index_levels = f_levels.result()
 
     return {
-        "date": last_trading_day,
+        "date": base_day,
+        "delivery_date": delivery_day,
         "generated_at": now_ist.strftime("%H:%M IST"),
         "gift_nifty": gift_nifty,
         "commodities": commodities,
