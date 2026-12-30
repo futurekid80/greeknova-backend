@@ -85,13 +85,26 @@ def compare_pulse(reply, stored, day, flagged=frozenset()):
     return bad
 
 
+def _series_age(start, day):
+    """Trading days from the series start to `day`, both counted, by the calendar (not by what is stored)."""
+    from datetime import date, timedelta
+    from utils.market_calendar import is_trading_day
+    try:
+        a, b = date.fromisoformat(str(start)[:10]), date.fromisoformat(str(day)[:10])
+    except Exception:
+        return 99
+    return sum(1 for i in range((b - a).days + 1) if is_trading_day(a + timedelta(days=i)))
+
+
 def compare_positional(reply, stored, day, window):
     bad = []
     lists = {k: reply.get(k) or [] for k in ("active_conviction", "stealth_buildup", "stealth_all", "series_buildup", "vol_breakout", "volume_breakout")}
     rows = {r["symbol"]: r for l in lists.values() for r in l}
     if not rows:
         return ["every list is empty"]
-    if not lists["active_conviction"] and not lists["series_buildup"]:
+    # Dec 30 2026: both lists need 3 trading days, so they are empty by design at the start of a series
+    young = reply.get("series_days") is not None and reply["series_days"] < 3 and _series_age(reply.get("series_start"), day) < 3
+    if not lists["active_conviction"] and not lists["series_buildup"] and not young:
         bad.append("Active Conviction and Series Buildup are both empty")
     if reply.get("date") and str(reply["date"])[:10] != day:
         bad.append(f"is on {str(reply['date'])[:10]}, expected {day}")
