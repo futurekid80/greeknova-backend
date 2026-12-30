@@ -83,6 +83,109 @@ def compare_with_nse(sb, trade_date, nse=None):
     return bad, n
 
 
+INDEX_KEYS = {"NIFTY": "NSE:NIFTY 50", "BANKNIFTY": "NSE:NIFTY BANK", "FINNIFTY": "NSE:NIFTY FIN SERVICE",
+              "MIDCPNIFTY": "NSE:NIFTY MID SELECT", "SENSEX": "BSE:SENSEX"}
+
+
+def official_index_prices(sb, trade_date, quotes, now):
+    """{index: (high, low, close, previous close)} for today after the closing auction, or for the last trading day before the open.
+
+    Zerodha's quote carries both: last_price is the final value once the auction is over, ohlc.close is the previous day's. The
+    daily candle is no use the same evening: on 30 Dec 2026 it still said 25149.35 at 19:40 while Nifty had closed at 25078.65."""
+    from utils.market_calendar import get_prev_trading_day
+    day, today = date.fromisoformat(trade_date), now.date()
+    bars = {}
+    for r in sb.from_("spot_daily_bars").select("symbol,trade_date,high,low,close").in_("symbol", list(INDEX_KEYS)) \
+            .gte("trade_date", (day - timedelta(days=12)).isoformat()).lte("trade_date", trade_date).limit(200).execute().data or []:
+        bars.setdefault(r["symbol"], {})[str(r["trade_date"])[:10]] = r
+    out = {}
+    for sym, key in INDEX_KEYS.items():
+        q = (quotes or {}).get(key) or {}
+        o, last, ts = q.get("ohlc") or {}, float(q.get("last_price") or 0), str(q.get("timestamp") or "")[:10]
+        if day == today and (now.hour, now.minute) >= (16, 15):
+            h, l, p = (float(o.get(k) or 0) for k in ("high", "low", "close"))
+            c = last
+            if ts != trade_date:
+                continue
+        elif day == get_prev_trading_day(today) and (now.hour, now.minute) < (9, 15):
+            b = bars.get(sym, {}).get(trade_date)
+            before = [d for d in sorted(bars.get(sym, {})) if d < trade_date]
+            if not b or not before:
+                continue
+            # Before the open the quote may still be yesterday's (final value = last_price) or already today's (= ohlc.close)
+            c = last if ts == trade_date else float(o.get("close") or 0) if ts == today.isoformat() else 0
+            p = float(bars[sym][before[-1]]["close"])
+            h, l = max(float(b["high"]), c), min(float(b["low"]), c)
+        else:
+            continue
+        # Never trade a slightly old price for a wrong one
+        if min(h, l, c, p) <= 0 or not (l - 0.011 <= c <= h + 0.011) or abs(c / p - 1) > 0.15 or h / l > 1.2:
+            continue
+        out[sym] = (h, l, c, p)
+    return out
+
+
+def sync_index_close(sb, trade_date, basis=None, dry_run=False, quotes=None, now=None):
+    """Indices are not in NSE's cash file, so until Dec 30 2026 nothing corrected them: the summary and the next day's CPR kept the
+    15:37 price (Nifty 25148 against 25078.65 on 30 Dec). Same three places as for stocks, plus the daily bar."""
+    from datetime import datetime
+    import pytz
+    from services.fut_history_backfill import _signal
+    from utils.market_calendar import is_trading_day
+    now = now or datetime.now(pytz.timezone("Asia/Kolkata"))
+    if quotes is None:
+        from services.kite_auth import get_kite_client
+        quotes = get_kite_client().quote(list(INDEX_KEYS.values()))
+    px = official_index_prices(sb, trade_date, quotes, now)
+    if not px:
+        return {"checked": 0}
+    d, one = date.fromisoformat(trade_date), timedelta(days=1)
+    nxt, prev = d + one, d - one
+    while not is_trading_day(nxt):
+        nxt += one
+    while not is_trading_day(prev):
+        prev -= one
+    cols = "symbol,close_price,price_chg_pct,fut_signal,fut_oi_chg_pct,fut_oi_chg_pct_next,fut_oi_close,fut_oi_close_next"
+    cur = {r["symbol"]: r for r in _rows(sb, "daily_oi_summary", cols, trade_date=trade_date) if r["symbol"] in px}
+    old = {r["symbol"]: r for r in _rows(sb, "daily_oi_summary", cols, trade_date=prev.isoformat()) if r["symbol"] in px}
+    cpr = {r["symbol"]: r for r in _rows(sb, "cpr_levels", "symbol,prev_high,prev_low,prev_close,prev_tc,prev_bc", trade_date=nxt.isoformat()) if r["symbol"] in px}
+    bars = {r["symbol"]: r for r in _rows(sb, "spot_daily_bars", "symbol,high,low,close", trade_date=trade_date) if r["symbol"] in px}
+    changed, failed = [], []
+
+    def write(table, day, sym, upd):
+        changed.append(f"{sym} {table}")
+        if not dry_run:
+            try:
+                sb.from_(table).update(upd).eq("trade_date", day).eq("symbol", sym).execute()
+            except Exception as e:
+                failed.append(f"{table} {sym}: {e}")
+
+    def same(row, want):
+        return all(row.get(k) is not None and abs(float(row[k]) - v) <= 0.011 for k, v in want.items())
+    for sym, (h, l, c, p) in px.items():
+        pct = round((c - p) / p * 100, 2)
+        row = cur.get(sym)
+        if row and not same(row, {"close_price": c, "price_chg_pct": pct}):
+            upd = {"close_price": c, "price_chg_pct": pct}
+            # Sensex expires on another day than the NSE contracts, so its label always goes by near + next month together
+            oi = _signal_bases(row, old.get(sym)).get("combined" if sym == "SENSEX" else basis or "near")
+            if row.get("fut_signal") is not None and oi is not None:
+                upd["fut_signal"] = _signal(float(oi), pct)
+            write("daily_oi_summary", trade_date, sym, upd)
+        if sym in bars and not same(bars[sym], {"high": h, "low": l, "close": c}):
+            write("spot_daily_bars", trade_date, sym, {"high": h, "low": l, "close": c})
+        k = cpr.get(sym)
+        if k and not same(k, {"prev_high": h, "prev_low": l, "prev_close": c}):
+            n = compute_cpr(h, l, c)
+            lab = get_cpr_label(n["width_pct"])
+            write("cpr_levels", nxt.isoformat(), sym, {
+                "prev_high": h, "prev_low": l, "prev_close": c, "pivot": n["pivot"], "tc": n["tc"], "bc": n["bc"],
+                "width_pts": n["width_pts"], "width_pct": n["width_pct"], "width_label": lab["label"], "width_color": lab["color"],
+                "width_emoji": lab["emoji"], "width_priority": lab["priority"],
+                "cpr_trend": get_cpr_trend(n["tc"], n["bc"], k.get("prev_tc"), k.get("prev_bc"))})
+    return {"checked": len(px), "changed": changed, "failed": failed, "dry_run": dry_run}
+
+
 def sync_official_close(sb, trade_date, dry_run=False):
     from services.bars_check import _nse_cash
     from services.fut_history_backfill import _signal
@@ -136,6 +239,12 @@ def sync_official_close(sb, trade_date, dry_run=False):
             "width_color": lab["color"], "width_emoji": lab["emoji"], "width_priority": lab["priority"],
             "cpr_trend": get_cpr_trend(cp["tc"], cp["bc"], c.get("prev_tc"), c.get("prev_bc"))}))
 
+    # Indices first, so the screens rebuilt further down already carry them
+    try:
+        idx = sync_index_close(sb, trade_date, basis, dry_run)
+    except Exception as e:
+        idx = {"error": str(e)[:200]}
+
     failed = []
 
     def _w(j):
@@ -158,5 +267,5 @@ def sync_official_close(sb, trade_date, dry_run=False):
         except Exception as e:
             print(f"[official_close_sync] cache refresh failed (non-fatal): {e}")
     big = sorted(bad, key=lambda b: -abs(float(b[3] or 0) - b[4]))[:8]
-    return {"date": trade_date, "compared": n, "summary_fixed": len(bad), "cpr_fixed": n_cpr, "signal_basis": basis, "signal_changes": flips,
+    return {"date": trade_date, "compared": n, "summary_fixed": len(bad), "cpr_fixed": n_cpr, "indices": idx, "signal_basis": basis, "signal_changes": flips,
             "largest": [f"{b[0]} {b[3]}% -> {b[4]}%" for b in big], "failed": failed[:5], "dry_run": dry_run}
