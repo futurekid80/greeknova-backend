@@ -73,7 +73,7 @@ def _names(rows, n=5):
     return ", ".join(str(r) for r in rows[:n]) + (f" +{len(rows) - n} more" if len(rows) > n else "")
 
 
-def compare_period(reply, nse, last_day, name, skip=frozenset()):
+def compare_period(reply, nse, last_day, name, skip=frozenset(), known=None):
     """Pure: page reply (every stock) + NSE days -> list of problems."""
     from api.oi_buildup_period import classify
     if reply.get("error"):
@@ -130,7 +130,7 @@ def compare_period(reply, nse, last_day, name, skip=frozenset()):
         days = [d for d in alldays if longest["start_date"][:10] <= d <= last_day]
         have, gone = {r["symbol"] for r in rows}, []
         for s in nse.get(last_day) or {}:
-            if s in have or s in skip:
+            if s in have or s in skip or (known is not None and s not in known):  # e.g. index futures we do not track
                 continue
             base_i = alldays.index(days[0]) - 1 if days else -1
             first = (nse.get(alldays[base_i]) or {}).get(s) if base_i >= 0 else None
@@ -251,8 +251,9 @@ def run_cumulative_check(sb, last, warm_only=False):
     # Stored figures before a split or bonus were rescaled to the new share count; NSE's old files were not
     rescaled = frozenset((s, d) for s, ex in flags for d in days if d <= ex)
     bad = compare_days(stored, nse, days[1:], rescaled)
+    known = {s for s, d in stored if d == day}
     for name in ("weekly", "monthly"):
-        bad += compare_period(get_oi_buildup_period(sb, name, everything=True), nse, day, name.capitalize(), ca)
+        bad += compare_period(get_oi_buildup_period(sb, name, everything=True), nse, day, name.capitalize(), ca, known)
     pos = get_positional_intelligence()
     if str(pos.get("date") or "")[:10] <= day:
         bad += compare_counts(pos, stored, nse, str(pos["date"])[:10])

@@ -1238,9 +1238,9 @@ async def lifespan(app: FastAPI):
         except Exception as _e:
             print(f"[page_check] after restart failed: {_e}")
         try:
-            if not _open or _n.hour >= 16 or _n.hour < 8:
+            if not _open or _n.hour >= 21 or _n.hour < 8:  # between 16:45 and NSE's final file the page is already a day ahead
                 from services.cumulative_check import run_cumulative_check
-                _last = today_ist() if _open and _n.hour >= 20 else get_prev_trading_day(today_ist())
+                _last = today_ist() if _open and _n.hour >= 21 else get_prev_trading_day(today_ist())
                 _st, _de = run_cumulative_check(get_supabase(), _last)
                 print(f"[cumulative_check] after restart: {_st} - {_de}")
         except Exception as _e:
