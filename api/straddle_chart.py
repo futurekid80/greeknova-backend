@@ -39,6 +39,7 @@ def _build_points(strike_rows):
         dt = datetime.fromisoformat(ts.replace('Z', '+00:00'))
         points.append({
             "time":     int(dt.timestamp()),
+            "ts":       ts,
             "ce":       round(ce, 2),
             "pe":       round(pe, 2),
             "combined": round(ce + pe, 2),
@@ -242,6 +243,20 @@ def get_straddle_chart(symbol: str = "NIFTY", strike: float = None, expiry: str 
 
     fut_vwap = _compute_fut_vwap(supabase, symbol, date)
 
+    read = None
+    try:
+        from services.gamma_exposure import _index_closes
+        from services.straddle_read import build
+        by_ts: dict = {}
+        for r in exp_rows:
+            by_ts.setdefault(r["timestamp"], []).append(r)
+        read = build(symbol, active_strike, active_expiry, points, by_ts, _index_closes(supabase, symbol, date), cmp)
+        if read and read.get("expected_path"):
+            for p, v in zip(points, read.pop("expected_path")):
+                p["expected"] = v
+    except Exception as e:
+        print(f"[straddle] reading failed (chart still shown): {e}")
+
     return {
         "symbol":             symbol,
         "date":               date,
@@ -255,4 +270,5 @@ def get_straddle_chart(symbol: str = "NIFTY", strike: float = None, expiry: str 
         "latest_combined":    points[-1]["combined"] if points else None,
         "compare_strikes":    compare_strikes,
         "fut_vwap":           fut_vwap,
+        "read":               read,
     }
