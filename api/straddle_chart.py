@@ -12,7 +12,7 @@ Deliberately fixes the strike for the whole day rather than tracking
 strike rolls to a new one, which looks like a premium spike/crash that has
 nothing to do with actual time decay or IV change. Real straddle tracking
 is always "the straddle I entered at strike X," so the strike is picked
-once (default: ATM at the day's first capture) and held fixed; the caller
+once (default: nearest the current price when the page opens) and held fixed; the caller
 can override it via the `strike` param once they see the available list.
 """
 from datetime import datetime, timezone, timedelta, date as date_type
@@ -172,14 +172,15 @@ def get_straddle_chart(symbol: str = "NIFTY", strike: float = None, expiry: str 
 
     active_strike = strike
     if active_strike is None:
-        # ATM at the day's FIRST capture, held fixed for the whole series.
-        first_ts = min(r["timestamp"] for r in exp_rows)
+        # Dec 30 2026 (Manish): start at the strike nearest the CURRENT price. It used the opening ATM all day, so once the
+        # index had moved (30 Dec: 25,391 at the open, 25,204 by noon) the page opened on a strike far from the market.
+        # The page keeps whatever strike it loaded with, so the line itself never jumps to another strike.
         cmp_q = supabase.from_("cmp_prices")\
             .select("cmp")\
             .eq("symbol", symbol)\
             .gte("timestamp", f"{date}T00:00:00+00:00")\
-            .lte("timestamp", first_ts)\
-            .order("timestamp", desc=False)\
+            .lt("timestamp",  f"{date}T23:59:59+00:00")\
+            .order("timestamp", desc=True)\
             .limit(1).execute()
         if cmp_q.data:
             ref_price = float(cmp_q.data[0]["cmp"])

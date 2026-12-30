@@ -1,7 +1,7 @@
 """Dec 30 2026: one-time recalculation of strike_iv_daily, the history behind the VRP page's "IV %ile".
 
 It was saved with spot in place of the level the options are priced on (see utils/option_level.py), so calls were stored too high
-and puts too low. Every row is worked out again from that day's own closing prices in oi_snapshots. Only `iv` changes; a copy of
+and puts too low. Every row is worked out again from that day's own closing prices. Only `iv` changes; a copy of
 the table was taken first (strike_iv_daily_bak_20261230). Runs once, market closed only; job_status 'strike_iv_rebuild' = DONE."""
 from datetime import date, datetime, timezone
 
@@ -28,13 +28,18 @@ def rebuild_day(sb, day, symbol, stored):
     from services.black_scholes import implied_vol76
     from services.gamma_exposure import RISK_FREE_RATE
     from utils.option_level import option_level, years_left
-    last = sb.from_("oi_snapshots").select("timestamp").eq("symbol", symbol).gte("timestamp", f"{day}T09:45:00+00:00")\
-        .lte("timestamp", f"{day}T10:08:30+00:00").order("timestamp", desc=True).limit(1).execute().data or []
-    if not last:
+    chain, ts = [], None
+    for table in ("oi_snapshots", "oi_snapshots_archive"):  # full days older than about two weeks are moved to the archive
+        last = sb.from_(table).select("timestamp").eq("symbol", symbol).gte("timestamp", f"{day}T09:45:00+00:00")\
+            .lte("timestamp", f"{day}T10:08:30+00:00").order("timestamp", desc=True).limit(1).execute().data or []
+        if last:
+            ts = last[0]["timestamp"]
+            chain = _pages(lambda a, b: sb.from_(table).select("id,strike,option_type,expiry,last_price").eq("symbol", symbol)
+                           .eq("timestamp", ts).order("id").range(a, b))
+        if any(c.get("option_type") == "CE" for c in chain):
+            break
+    if not chain:
         return [], len(stored)
-    ts = last[0]["timestamp"]
-    chain = _pages(lambda a, b: sb.from_("oi_snapshots").select("id,strike,option_type,expiry,last_price").eq("symbol", symbol)
-                   .eq("timestamp", ts).order("id").range(a, b))
     write, missed, by_exp = [], 0, {}
     for r in stored:
         by_exp.setdefault(str(r["expiry"])[:10], []).append(r)
