@@ -36,6 +36,7 @@ def get_ask_context(symbol: str = "NIFTY"):
     context_parts.append(f"All analysis is observational — based on publicly available NSE OI data\n")
 
     # ── 1. CMP ────────────────────────────────────────────────────────────────
+    cmp = 0  # a stock on its first day in F&O has no 5-minute price yet; the page went down for it (GROWW, 31 Dec 2026)
     try:
         cmp_q = supabase.from_("cmp_prices")\
             .select("cmp, timestamp")\
@@ -46,6 +47,12 @@ def get_ask_context(symbol: str = "NIFTY"):
             cmp = float(cmp_q.data[0]["cmp"])
             cmp_time = to_ist(cmp_q.data[0]["timestamp"])
             context_parts.append(f"CURRENT MARKET PRICE: ₹{cmp:,.2f} (as of {cmp_time} IST)")
+        else:
+            day = supabase.from_("daily_oi_summary").select("close_price, trade_date").eq("symbol", sym)\
+                .order("trade_date", desc=True).limit(1).execute().data
+            if day and day[0].get("close_price"):
+                cmp = float(day[0]["close_price"])
+                context_parts.append(f"LAST CLOSE: ₹{cmp:,.2f} ({day[0]['trade_date']}). New to F&O: no option data captured yet.")
     except:
         cmp = 0
 
