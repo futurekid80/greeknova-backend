@@ -110,7 +110,9 @@ def get_option_chain(symbol: str = "NIFTY", expiry: str = None):
 
     # ── Expiry & T ─────────────────────────────────────────────────────────────
     available_expiries = sorted(set(r["expiry"] for r in all_rows))
-    active_expiry = expiry or available_expiries[0]
+    # Dec 31 2026: an expiry this symbol does not have (a stock asked with Nifty's weekly date) was a server error; the nearest one is
+    # shown instead, as when none is asked for. The reply says which expiry it is.
+    active_expiry = expiry if expiry in available_expiries else available_expiries[0]
     rows = [r for r in all_rows if r["expiry"] == active_expiry]
 
     exp_date = datetime.strptime(active_expiry, "%Y-%m-%d").date()
