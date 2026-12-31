@@ -12,9 +12,9 @@ import requests
 
 
 def status():
-    from services.kite_auth import HISTORICAL_API_KEY, HISTORICAL_API_SECRET, _get_historical_token_from_supabase
+    from services.kite_auth import HISTORICAL_API_KEY, HISTORICAL_API_SECRET, _get_historical_token_from_supabase, main_app_has_history
     ready = bool(HISTORICAL_API_KEY and HISTORICAL_API_SECRET)
-    return {"is_owner": True, "configured": ready, "connected": bool(ready and _get_historical_token_from_supabase()),
+    return {"is_owner": True, "configured": ready, "connected": bool(main_app_has_history() or (ready and _get_historical_token_from_supabase())),
             "login_url": f"https://kite.zerodha.com/connect/login?v=3&api_key={HISTORICAL_API_KEY}" if ready else None}
 
 

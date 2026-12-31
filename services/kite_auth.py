@@ -313,6 +313,27 @@ def _get_historical_token_from_supabase():
     return None
 
 
+_main_history = {"day": None, "ok": False}
+
+
+def main_app_has_history(check=False):
+    """Dec 31 2026: can the main login read price history as well? Zerodha refused it in October ("Insufficient permission"), but now says
+    history is part of the paid plan. Asked once after each data login; if it ever works, the second daily login is no longer needed."""
+    today = time.strftime("%Y-%m-%d")
+    if _main_history["day"] == today or not check:
+        return _main_history["day"] == today and _main_history["ok"]
+    ok = False
+    try:
+        from datetime import date, timedelta
+        d = date.today()
+        ok = bool(get_kite_client().historical_data(256265, (d - timedelta(days=7)).isoformat(), d.isoformat(), "day"))
+        print(f"[history_check] main login can read price history: {ok}")
+    except Exception as e:
+        print(f"[history_check] main login cannot read price history: {str(e)[:160]}")
+    _main_history.update(day=today, ok=ok)
+    return ok
+
+
 def get_historical_kite_client():
     """
     Dedicated client for kite.historical_data() calls ONLY (Oct 23 2026) --
@@ -349,6 +370,8 @@ def get_historical_kite_client():
             print("  ⚠️ Trading Bot session no longer valid")
 
     # Dec 29 2026: no scripted login any more; the owner logs in once a day (services/trading_bot_login.py).
+    if main_app_has_history():
+        return get_kite_client()
     raise Exception("Trading Bot is not logged in today")
 
 

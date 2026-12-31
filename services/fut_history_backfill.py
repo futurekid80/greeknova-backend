@@ -205,3 +205,35 @@ def run_fut_history_backfill(supabase, symbols=None, start="2026-10-14", end=Non
                 .eq("symbol", s).eq("trade_date", dt).is_("price_chg_pct", "null").execute()
         print(f"[fut_backfill] WRITE finished: added {len(inserts)}, filled {len(fills)}")
     return {"added": len(inserts), "filled": len(fills), "dry_run": dry_run}
+
+
+def fill_new_stocks(supabase, today):
+    """Dec 31 2026: a stock new to F&O can be noticed a day or two late (7 stocks started on 30 Dec, noticed on the 31st). Once per stock,
+    after the night's F&O file is in: add its missing days from NSE's files and set its first F&O day right. Existing rows are never touched."""
+    day = date.fromisoformat(today)
+    new = supabase.from_("fno_universe_state").select("symbol,first_seen").gte("first_seen", (day - timedelta(days=7)).isoformat()).limit(300).execute().data or []
+    if not new or len(new) > 40:  # a rebuilt list has every stock on one date; that is not 200 new stocks
+        return None
+    got = supabase.from_("job_status").select("detail").eq("job_name", "new_fno_filled").limit(1).execute().data or []
+    seen = set(str((got[0].get("detail") if got else "") or "").split(","))
+    todo = sorted(r["symbol"] for r in new if r["symbol"] not in seen)
+    if not todo:
+        return None
+    start = (min(date.fromisoformat(str(r["first_seen"])[:10]) for r in new if r["symbol"] in todo) - timedelta(days=7)).isoformat()
+    res = run_fut_history_backfill(supabase, symbols=todo, start=start, end=today, dry_run=False)
+    done = []
+    for r in new:
+        if r["symbol"] not in todo:
+            continue
+        first = supabase.from_("daily_oi_summary").select("trade_date").eq("symbol", r["symbol"]).gte("trade_date", start)\
+            .order("trade_date").limit(1).execute().data or []
+        if not first:
+            continue  # nothing in NSE's file yet: tried again tomorrow
+        done.append(r["symbol"])
+        if str(first[0]["trade_date"])[:10] < str(r["first_seen"])[:10]:
+            supabase.from_("fno_universe_state").update({"first_seen": first[0]["trade_date"]}).eq("symbol", r["symbol"]).execute()
+    keep = ",".join(sorted({r["symbol"] for r in new if r["symbol"] in seen} | set(done)))
+    supabase.from_("job_status").upsert({"job_name": "new_fno_filled", "status": "success", "detail": keep[:500],
+                                         "last_run_at": datetime.utcnow().isoformat() + "+00:00", "records_count": res["added"]}).execute()
+    print(f"[fut_backfill] new stocks {done}: {res['added']} days added")
+    return res

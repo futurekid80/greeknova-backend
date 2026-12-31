@@ -549,11 +549,20 @@ async def lifespan(app: FastAPI):
             print(f"[Push] Scheduled check failed: {e}")
     scheduler.add_job(_run_push_checks_job, "interval", minutes=5, id="push_checks")
     scheduler.add_job(auto_refresh_token, "cron", hour=8, minute=30, timezone="Asia/Kolkata", id="token_refresh")
-    scheduler.add_job(kite_login_reminder, "cron", hour=8, minute=15, timezone="Asia/Kolkata", id="kite_login_reminder", max_instances=1, coalesce=True)
-    scheduler.add_job(kite_login_missed_alert, "cron", hour=8, minute=45, timezone="Asia/Kolkata", id="kite_login_missed_alert", max_instances=1, coalesce=True)
-    scheduler.add_job(kite_login_nudge, "cron", hour=9, minute=5, timezone="Asia/Kolkata", id="kite_login_nudge", max_instances=1, coalesce=True)
+    for _h, _m in ((8, 10), (8, 30), (8, 45), (9, 0)):
+        scheduler.add_job(_login_alert, "cron", args=[f"{_h}{_m:02d}"], hour=_h, minute=_m, timezone="Asia/Kolkata",
+                          id=f"kite_login_alert_{_h}{_m:02d}", max_instances=1, coalesce=True, misfire_grace_time=600)
 
-    def _run_fno_universe_refresh_job():
+    def _run_fno_universe_refresh_job(after_login=False):
+        # Dec 31 2026: this needs the Zerodha login. On 30 and 31 Dec the login came after 8:35, the job gave up for the day and 7 stocks
+        # new to F&O (CUPID, GROWW, LENSKART...) were not captured. It now also runs right after the data login and at 8:55 and 9:10.
+        # Once the market is open it only ADDS stocks: a capture may be walking the list, and appending to it is safe.
+        global _UNIVERSE_DONE
+        from datetime import datetime as _udt, timezone as _utz, timedelta as _utd
+        _n = _udt.now(_utz(_utd(hours=5, minutes=30)))
+        if _UNIVERSE_DONE == _n.date():
+            return
+        _market = _n.weekday() < 5 and (9, 12) <= (_n.hour, _n.minute) < (15, 45)
         # Re-asks Kite which stocks currently have live F&O contracts and
         # updates SYMBOLS/TOP30/STOCK_NSE_MAP IN PLACE (mutating the same
         # list/dict objects other modules already imported), so a stock
@@ -570,10 +579,17 @@ async def lifespan(app: FastAPI):
             import api.iv_analysis as _iv
             old_set = set(TOP30)
             new_symbols = _fno_indices + live
-            _iv.SYMBOLS[:] = new_symbols
-            TOP30[:] = [s for s in new_symbols if s not in INDICES]
-            STOCK_NSE_MAP.clear()
-            STOCK_NSE_MAP.update({s: f"NSE:{s}" for s in TOP30})
+            if _market:
+                _new = [s for s in live if s not in old_set and s not in INDICES]
+                STOCK_NSE_MAP.update({s: f"NSE:{s}" for s in _new})
+                _iv.SYMBOLS.extend([s for s in _new if s not in _iv.SYMBOLS])
+                TOP30.extend(_new)
+            else:
+                _iv.SYMBOLS[:] = new_symbols
+                TOP30[:] = [s for s in new_symbols if s not in INDICES]
+                STOCK_NSE_MAP.clear()
+                STOCK_NSE_MAP.update({s: f"NSE:{s}" for s in TOP30})
+            _UNIVERSE_DONE = _n.date()
             new_set = set(TOP30)
             added, removed = new_set - old_set, old_set - new_set
             # Nov 12 2026: remember the universe in the database so a restart/redeploy can't drop a new F&O stock
@@ -596,7 +612,21 @@ async def lifespan(app: FastAPI):
                   + (f" removed={sorted(removed)}" if removed else ""))
         except Exception as e:
             print(f"[fno_universe] daily refresh job failed: {e}")
-    scheduler.add_job(_run_fno_universe_refresh_job, "cron", hour=8, minute=35, timezone="Asia/Kolkata", id="fno_universe_refresh")
+    for _h, _m in ((8, 35), (8, 55), (9, 10)):
+        scheduler.add_job(_run_fno_universe_refresh_job, "cron", hour=_h, minute=_m, timezone="Asia/Kolkata",
+                          id="fno_universe_refresh" if _h == 8 and _m == 35 else f"fno_universe_refresh_{_h}{_m:02d}")
+    global _after_data_login_jobs
+    _after_data_login_jobs = [_run_fno_universe_refresh_job]
+
+    def _after_restart():
+        # A restart later in the day: the login is already there, so catch up on the same work once
+        import time as _t
+        _t.sleep(75)
+        from services.kite_auth import get_token_from_supabase
+        if get_token_from_supabase():
+            _after_data_login()
+    import threading as _thr
+    _thr.Thread(target=_after_restart, daemon=True).start()
 
     def _restore_saved_fno_universe():
         # Nov 12 2026: add back any stock the daily refresh saw in the last 7 days but the startup list lacks.
@@ -909,6 +939,11 @@ async def lifespan(app: FastAPI):
                 # Marker read by /data-status so the page can say "Final" only when it is true.
                 _record_job_status(_gs3(), "fut_oi_final", "success", detail=_written)
             if _written:
+                try:
+                    from services.fut_history_backfill import fill_new_stocks
+                    fill_new_stocks(_gs3(), _written)
+                except Exception as e:
+                    print(f"[fut_backfill] new stocks not filled: {e}")
                 from services.fut_oi_final import refresh_eod_caches
                 refresh_eod_caches(_gs3())
         except Exception as e:
@@ -2313,76 +2348,82 @@ def auto_refresh_token():
         profile = kite.profile()
         print(f"✅ Railway auto-login successful: {profile['user_name']}")
     except Exception as e:
-        print(f"❌ Railway auto-login failed (single attempt; 9:05 nudge will follow if still not connected): {e}")
+        print(f"❌ Railway auto-login failed (single attempt; the Telegram reminders follow if still not connected): {e}")
 
-_KITE_NUDGE_SENT_DATE = None
+_UNIVERSE_DONE = None            # the IST day the F&O stock list was last read from Zerodha
+_after_data_login_jobs = []      # filled at startup; run in the background once the data account has logged in
 
-def kite_login_nudge():
-    """Oct 31 2026: once-a-day Telegram nudge at 9:05 IST, only if no Kite
-    data token has been saved today (neither scripted login nor Manish's
-    early login via app.greeknova.com succeeded)."""
-    global _KITE_NUDGE_SENT_DATE
-    from datetime import datetime
-    import pytz
-    now = datetime.now(pytz.timezone('Asia/Kolkata'))
-    if now.weekday() >= 5: return
-    from utils.market_calendar import is_trading_day
-    if not is_trading_day(now.date()): return
-    if _KITE_NUDGE_SENT_DATE == now.date(): return
+
+def _after_data_login():
+    """Work that waits for the day's Zerodha login."""
+    for job in list(_after_data_login_jobs):
+        try:
+            job(after_login=True)
+        except Exception as e:
+            print(f"[after_login] {getattr(job, '__name__', 'job')} failed: {e}")
     try:
-        from services.kite_auth import get_token_from_supabase
-        if get_token_from_supabase():
-            print("[KiteNudge] token present, no nudge")
-            return
-        from services.alert_engine import send_telegram
-        send_telegram(
-            "GreekNova: data session is NOT connected yet today.\n"
-            "Open https://app.greeknova.com/login and tap Login with Zerodha "
-            "(tick 'confirm human' if asked). Data resumes right after.",
-            markdown=False,
-        )
-        _KITE_NUDGE_SENT_DATE = now.date()
-        print("[KiteNudge] Telegram sent")
+        from services.kite_auth import main_app_has_history
+        main_app_has_history(check=True)
     except Exception as e:
-        print(f"[KiteNudge] failed: {e}")
+        print(f"[after_login] history check failed: {e}")
 
 _KITE_ALERT_SENT = {}
 
-def _kite_token_alert(kind: str, text: str):
-    """Nov 21 2026: Telegram reminders at 8:15 and 8:45 IST on trading days, only if no Kite data token is saved yet
-    today (once per kind per day). The 9:05 nudge above stays as the last call."""
+LOGIN_LINK = "https://app.greeknova.com/connect"
+
+
+def _logins_missing():
+    """[] when both of today's Zerodha logins work. The saved session is tried, not just looked up: one made before about 6 am is
+    dropped by Zerodha the same morning (31 Dec 2026: login at 00:01, dead by 8:15)."""
+    from services.kite_auth import API_KEY, get_token_from_supabase
+    from services.trading_bot_login import status
+    out = []
+    try:
+        tok = get_token_from_supabase()
+        if not tok:
+            raise ValueError("no login today")
+        from kiteconnect import KiteConnect
+        k = KiteConnect(api_key=API_KEY)
+        k.set_access_token(tok)
+        k.profile()
+    except Exception:
+        out.append("live data")
+    try:
+        if not status()["connected"]:
+            out.append("price history")
+    except Exception as e:
+        print(f"[KiteAlert] history login not checked: {e}")
+    return out
+
+
+def _login_alert(kind: str):
+    """Dec 31 2026: one link that opens Zerodha directly and does both logins. 8:10, then 8:30 / 8:45 / 9:00 only if something is missing."""
     from datetime import datetime
     import pytz
-    now = datetime.now(pytz.timezone('Asia/Kolkata'))
-    if now.weekday() >= 5: return
     from utils.market_calendar import is_trading_day
-    if not is_trading_day(now.date()): return
-    if _KITE_ALERT_SENT.get(kind) == now.date(): return
+    now = datetime.now(pytz.timezone('Asia/Kolkata'))
+    if not is_trading_day(now.date()) or _KITE_ALERT_SENT.get(kind) == now.date():
+        return
     try:
-        from services.kite_auth import get_token_from_supabase
-        if get_token_from_supabase():
-            print(f"[KiteAlert:{kind}] token present, no message")
+        missing = _logins_missing()
+        if not missing:
+            print(f"[KiteAlert:{kind}] both logins fine, no message")
             return
+        # History alone is not urgent before the open: said once at 8:45, and the 15:20 reminder stays
+        if missing == ["price history"] and kind in ("830", "900"):
+            return
+        if kind == "810":
+            text = "Good morning. Tap to log in to Zerodha for today:"
+        elif "live data" in missing:
+            text = f"GreekNova: today's Zerodha login is still missing. The market opens at 9:15 and live data needs it. Tap to log in:"
+        else:
+            text = "GreekNova: live data is connected. Only the price history login is missing. Tap to finish it:"
         from services.alert_engine import send_telegram
-        if send_telegram(text, markdown=False):
+        if send_telegram(f"{text}\n{LOGIN_LINK}", markdown=False):
             _KITE_ALERT_SENT[kind] = now.date()
-            print(f"[KiteAlert:{kind}] Telegram sent")
+            print(f"[KiteAlert:{kind}] Telegram sent, missing: {missing}")
     except Exception as e:
         print(f"[KiteAlert:{kind}] failed: {e}")
-
-def kite_login_reminder():
-    _kite_token_alert(
-        "reminder",
-        "Good morning. Please log in with Zerodha so today's data is ready before the open:\n"
-        "https://app.greeknova.com/login (tap Login with Zerodha)."
-    )
-
-def kite_login_missed_alert():
-    _kite_token_alert(
-        "missed",
-        "GreekNova: data session is still NOT connected. Market opens in 30 minutes.\n"
-        "Please log in now: https://app.greeknova.com/login (tap Login with Zerodha)."
-    )
 
 @app.get("/admin/complete-kite-login")
 def admin_complete_kite_login(request_token: str):
@@ -3211,6 +3252,8 @@ def auth_kite_login(body: KiteLoginRequest):
             save_token_to_supabase(access_token)
             data_session_refreshed = True
             print("[KiteLogin] data-account login: server data token refreshed")
+            import threading as _threading
+            _threading.Thread(target=_after_data_login, daemon=True).start()
     except Exception as e:
         print(f"[KiteLogin] data token save failed: {e}")
 
