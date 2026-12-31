@@ -198,6 +198,14 @@ def refresh_eod_caches(supabase):
     import pytz
     done = {}
     try:
+        # Dec 31 2026: rows added a moment ago (stocks new to F&O) had no price on Pulse, as the closes were read just before
+        from utils.final_price import clear_final_price_cache
+        clear_final_price_cache()
+        import services.sector_rs as _srs
+        _srs._cache_u.clear()
+    except Exception as e:
+        print(f"[fut_oi_final] price copy not cleared: {e}")
+    try:
         # Dec 23 2026: Pulse and the other homepage feeds keep their own copy for up to 15 minutes, so Pulse still showed the
         # inflated expiry-week OI (AXISBANK +57.8%) after the final file was in (+3.5%). Rebuild them here, before the rest.
         import api.oi_pulse as _op

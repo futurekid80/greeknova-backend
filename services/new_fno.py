@@ -146,3 +146,85 @@ def night_catch_up(sb):
         return
     fill_daily_cpr(sb, day)
     print(f"[new_fno] on NSE's list for {day} but not on ours, and stocks in the file: {missing_stocks(day)}")
+
+
+def _bhav_delivery(d):
+    """{symbol: row} from NSE's full cash file (delivery columns), or None when it is not there."""
+    import csv
+    import io
+    from services.fut_history_backfill import _get
+    raw = _get(f"https://nsearchives.nseindia.com/products/content/sec_bhavdata_full_{d.strftime('%d%m%Y')}.csv")
+    if not raw:
+        return None
+    out = {}
+    for r in csv.DictReader(io.StringIO(raw.decode("utf-8", "ignore"))):
+        r = {k.strip(): (v or "").strip() for k, v in r.items() if k}
+        if r.get("SERIES") not in ("EQ", "BE", "BZ"):
+            continue
+        try:
+            out[r["SYMBOL"].upper()] = {"traded_qty": int(float(r["TTL_TRD_QNTY"])), "deliverable_qty": int(float(r["DELIV_QTY"])),
+                                        "delivery_pct": float(r["DELIV_PER"])}
+        except (KeyError, ValueError):
+            continue
+    return out
+
+
+def fill_past(sb, kite=None, sessions=20):
+    """Once per stock new to F&O: a year of daily bars (52-week high) and 20 sessions of delivery. Only days we do not hold are added.
+    A stock is ticked off when both worked; otherwise the next login tries again."""
+    from utils.market_calendar import get_prev_trading_day, today_ist
+    today = today_ist()
+    new = [r["symbol"] for r in sb.from_("fno_universe_state").select("symbol,first_seen").gte("first_seen", (today - timedelta(days=45)).isoformat())
+           .limit(300).execute().data or []]
+    if not new or len(new) > 40:  # a rebuilt list has every stock on one date
+        return []
+    r = sb.from_("job_status").select("detail").eq("job_name", "new_fno_past").limit(1).execute().data or []
+    seen = {x for x in str((r[0].get("detail") if r else "") or "").split(",") if x}
+    todo = sorted(set(new) - seen)
+    if not todo:
+        return []
+    from api.spot_volume_scanner import _get_instrument_tokens
+    if kite is None:
+        from services.kite_auth import get_historical_kite_client
+        kite = get_historical_kite_client()
+    tokens, done, added = _get_instrument_tokens(kite, todo), [], 0
+    for s in todo:
+        first = sb.from_("spot_daily_bars").select("trade_date").eq("symbol", s).order("trade_date").limit(1).execute().data or []
+        if s not in tokens or not first:
+            continue
+        end = date.fromisoformat(str(first[0]["trade_date"])[:10]) - timedelta(days=1)
+        start = today - timedelta(days=372)
+        try:
+            c = kite.historical_data(instrument_token=tokens[s], from_date=start.isoformat(), to_date=end.isoformat(), interval="day",
+                                     continuous=False, oi=False) if start < end else []
+        except Exception as e:
+            print(f"[new_fno] {s}: older bars not read: {e}")
+            continue
+        rows = [{"symbol": s, "trade_date": str(x["date"])[:10], "open": float(x["open"]), "high": float(x["high"]), "low": float(x["low"]),
+                 "close": float(x["close"]), "volume": int(x.get("volume", 0))} for x in c if str(x["date"])[:10] <= end.isoformat()]
+        if rows:
+            sb.table("spot_daily_bars").upsert(rows, on_conflict="symbol,trade_date", ignore_duplicates=True).execute()
+        added += len(rows)
+        done.append(s)
+    d, files, deliv = today, 0, 0
+    for _ in range(sessions):
+        d = get_prev_trading_day(d)
+        have = {x["symbol"] for x in sb.from_("delivery_data").select("symbol").eq("trade_date", d.isoformat()).in_("symbol", todo).execute().data or []}
+        if not set(todo) - have:
+            files += 1
+            continue
+        nse = _bhav_delivery(d)
+        if not nse:
+            continue
+        files += 1
+        rows = [{"trade_date": d.isoformat(), "symbol": s, **nse[s]} for s in todo if s not in have and s in nse]
+        if rows:
+            sb.from_("delivery_data").upsert(rows, on_conflict="trade_date,symbol", ignore_duplicates=True).execute()
+            deliv += len(rows)
+    if files < sessions - 2:
+        done = []
+    if done:
+        sb.from_("job_status").upsert({"job_name": "new_fno_past", "status": "success", "detail": ",".join(sorted((seen & set(new)) | set(done)))[:500],
+                                       "last_run_at": __import__("datetime").datetime.utcnow().isoformat() + "+00:00", "records_count": added + deliv}).execute()
+    print(f"[new_fno] past data: {added} older bars, {deliv} delivery rows, {files}/{sessions} NSE files; finished: {done}")
+    return done

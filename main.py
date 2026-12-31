@@ -633,6 +633,7 @@ async def lifespan(app: FastAPI):
         try:
             from services.new_fno import night_catch_up
             night_catch_up(get_supabase())
+            _run_spot_bars_heal_job()
         except Exception as e:
             print(f"[new_fno] catch-up after the restart failed: {e}")
     import threading as _thr
@@ -826,7 +827,7 @@ async def lifespan(app: FastAPI):
             print(f"[VIX] Daily close job failed: {e}")
     scheduler.add_job(_run_vix_daily_close_job, "cron", hour=15, minute=40, timezone="Asia/Kolkata", id="vix_daily_close")
 
-    def _run_spot_bars_heal_job():
+    def _heal_spot_bars():
         """Daily 08:50 IST: F&O stocks that joined recently only get one new bar a day from the EOD
         append, so they never had history. Find symbols with too few recent bars and backfill just those."""
         try:
@@ -870,6 +871,13 @@ async def lifespan(app: FastAPI):
                 _record_job_status(get_supabase(), "spot_bars_heal", "failed", detail=str(e))
             except Exception:
                 pass
+    def _run_spot_bars_heal_job():
+        _heal_spot_bars()
+        try:
+            from services.new_fno import fill_past
+            fill_past(get_supabase())  # 52-week high and delivery of stocks new to F&O, once per stock
+        except Exception as e:
+            print(f"[new_fno] past data waits for the next history login: {e}")
     scheduler.add_job(_run_spot_bars_heal_job, "cron", hour=8, minute=50, timezone="Asia/Kolkata", id="spot_bars_heal")
     from services import trading_bot_login as _tbl
     _tbl.after_login[:] = [_run_spot_bars_heal_job]  # Dec 31 2026: also right after the history login, whenever it comes

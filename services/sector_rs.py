@@ -120,6 +120,44 @@ def _build_prices(rows, excluded):
     return dates, stocks
 
 
+def _add_bar_history(supabase, dates, stocks):
+    """Dec 31 2026: a stock new to F&O has no stored closes from before its first day, so it was left out of its sector's stock list for
+    20 sessions. Its earlier closes come from the daily bars (prices only; OI stays empty). Stored closes are never replaced."""
+    import math as _m
+    if len(dates) < 25:
+        return
+    new = {s: next((i for i, c in enumerate(st["cl"]) if c is not None), None) for s, st in stocks.items()}
+    new = {s: i for s, i in new.items() if i is not None and i > len(dates) - 62}
+    if not new or len(new) > 40:
+        return
+    from datetime import date as _d, timedelta as _t
+    since, idx = (_d.fromisoformat(dates[-62 if len(dates) >= 62 else 0]) - _t(days=8)).isoformat(), {d: i for i, d in enumerate(dates)}
+    rows, names = [], sorted(new)
+    for k in range(0, len(names), 10):
+        rows += supabase.from_("spot_daily_bars").select("symbol,trade_date,close").in_("symbol", names[k:k + 10]) \
+            .gte("trade_date", since).order("trade_date").limit(1000).execute().data or []
+    by = {}
+    for r in rows:
+        by.setdefault(r["symbol"], []).append((str(r["trade_date"])[:10], float(r["close"] or 0)))
+    for s, bars in by.items():
+        st, prev = stocks[s], None
+        for d, c in bars:
+            i = idx.get(d)
+            if i is not None and i < new[s] and c > 0:
+                st["cl"][i] = c
+                if prev:
+                    if abs(c / prev - 1) * 100 <= MAX_DAILY_MOVE:
+                        st["lp"][i] = _m.log(c / prev)
+                    else:
+                        st["bad"].add(i)
+            prev = c if c > 0 else prev
+        cum, out = 0.0, []
+        for v in st["lp"]:
+            cum += v or 0.0
+            out.append(_m.exp(cum))
+        st["idx"] = out
+
+
 def _ret(st, e, k):
     """Return over k trading days ending at e. Uses closing prices, so a few missing stored days (the data has
     holes, e.g. early Sept) do not blank a window: the start is the nearest stored close within 4 days before it.
@@ -245,6 +283,10 @@ def _compute_impl(supabase, universe="all"):
     except Exception as e:
         print(f"[SectorRS] corp action check failed (non-fatal): {e}")
     dates, stocks = _build_prices(rows, excluded)
+    try:
+        _add_bar_history(supabase, dates, stocks)
+    except Exception as e:
+        print(f"[SectorRS] earlier closes of new stocks not added: {e}")
     if universe == "nifty50":
         stocks = {k: v for k, v in stocks.items() if k in NIFTY50}
     n_days = len(dates)
