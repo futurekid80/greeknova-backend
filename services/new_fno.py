@@ -228,3 +228,78 @@ def fill_past(sb, kite=None, sessions=20):
                                        "last_run_at": __import__("datetime").datetime.utcnow().isoformat() + "+00:00", "records_count": added + deliv}).execute()
     print(f"[new_fno] past data: {added} older bars, {deliv} delivery rows, {files}/{sessions} NSE files; finished: {done}")
     return done
+
+
+def fill_year(sb, kite=None):
+    """Jan 1 2027: 84 stocks held about 9 months of daily bars, so their 52-week high was blank and would soon have been a 9-month high.
+    Adds the older days up to a year. Stored bars are never changed. Zerodha's old prices are first compared with ours on the days both
+    hold; a stock where they differ (a split or bonus on one side only) is left out and named. Runs outside market hours."""
+    import time
+    from datetime import datetime
+    import pytz
+    from utils.market_calendar import is_trading_day
+    now = datetime.now(pytz.timezone("Asia/Kolkata"))
+    today = now.date()
+    if is_trading_day(today) and 540 <= now.hour * 60 + now.minute < 960:
+        return None
+    names, lo = _tracked(), 0
+    full = set()  # stocks with a bar from a year ago
+    while True:
+        b = sb.from_("spot_daily_bars").select("symbol").gte("trade_date", (today - timedelta(days=372)).isoformat()) \
+            .lte("trade_date", (today - timedelta(days=358)).isoformat()).order("id").range(lo, lo + 999).execute().data or []
+        full |= {r["symbol"] for r in b}
+        if len(b) < 1000:
+            break
+        lo += 1000
+    r = sb.from_("job_status").select("detail").eq("job_name", "bars_year").limit(1).execute().data or []
+    settled = {x for x in str((r[0].get("detail") if r else "") or "").split(",") if x}  # listed under a year ago, or prices differ
+    todo = [s for s in names if s not in full and s not in settled]
+    if not todo:
+        return {"todo": 0}
+    if len(full) < 50:
+        print("[bars_year] our own bars could not be read properly; nothing done")
+        return None
+    from api.spot_volume_scanner import _get_instrument_tokens
+    if kite is None:
+        from services.kite_auth import get_historical_kite_client
+        kite = get_historical_kite_client()
+    tokens = _get_instrument_tokens(kite, todo)
+    start, added, filled, young, differ, failed = today - timedelta(days=372), 0, [], [], [], []
+    for s in todo:
+        try:
+            own = sb.from_("spot_daily_bars").select("trade_date,close").eq("symbol", s).order("trade_date").limit(6).execute().data or []
+            if s not in tokens or len(own) < 3:
+                failed.append(s)
+                continue
+            ours = {str(x["trade_date"])[:10]: float(x["close"]) for x in own}
+            first, upto = min(ours), max(ours)
+            time.sleep(0.35)
+            c = {str(x["date"])[:10]: x for x in kite.historical_data(instrument_token=tokens[s], from_date=start.isoformat(), to_date=upto,
+                                                                    interval="day", continuous=False, oi=False)}
+            both = [d for d in ours if d in c and ours[d] > 0]
+            if len(both) < 3:
+                failed.append(s)
+                continue
+            if any(abs(float(c[d]["close"]) / ours[d] - 1) > 0.02 for d in both):
+                differ.append(s)
+                continue
+            rows = [{"symbol": s, "trade_date": d, "open": float(x["open"]), "high": float(x["high"]), "low": float(x["low"]),
+                     "close": float(x["close"]), "volume": int(x.get("volume", 0))} for d, x in sorted(c.items()) if d < first]
+            if rows:
+                sb.table("spot_daily_bars").upsert(rows, on_conflict="symbol,trade_date", ignore_duplicates=True).execute()
+                added += len(rows)
+                filled.append(s)
+            if min([*c, first]) > (today - timedelta(days=358)).isoformat():
+                young.append(s)
+        except Exception as e:
+            print(f"[bars_year] {s}: {e}")
+            failed.append(s)
+            if len(failed) > 10 and not filled:
+                break  # the history login is not there
+    if filled or young or differ:
+        sb.from_("job_status").upsert({"job_name": "bars_year", "status": "success" if not (differ or failed) else "partial",
+                                       "detail": ",".join(sorted(settled | set(young) | set(differ))), "last_run_at": datetime.now(pytz.utc).isoformat(),
+                                       "records_count": added}).execute()
+    out = {"todo": len(todo), "filled": len(filled), "bars": added, "listed_under_a_year": young, "prices_differ": differ, "not_done": failed}
+    print(f"[bars_year] {out}")
+    return out

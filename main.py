@@ -878,6 +878,11 @@ async def lifespan(app: FastAPI):
             fill_past(get_supabase())  # 52-week high and delivery of stocks new to F&O, once per stock
         except Exception as e:
             print(f"[new_fno] past data waits for the next history login: {e}")
+        try:
+            from services.new_fno import fill_year
+            fill_year(get_supabase())
+        except Exception as e:
+            print(f"[bars_year] waits for the next history login: {e}")
     scheduler.add_job(_run_spot_bars_heal_job, "cron", hour=8, minute=50, timezone="Asia/Kolkata", id="spot_bars_heal")
     from services import trading_bot_login as _tbl
     _tbl.after_login[:] = [_run_spot_bars_heal_job]  # Dec 31 2026: also right after the history login, whenever it comes
