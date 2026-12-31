@@ -90,7 +90,9 @@ def backfill_spot_daily_bars(supabase, kite, symbols, days_back=180):
     token_map = _get_instrument_tokens(kite, symbols)
 
     from_date = (_now_ist().date() - timedelta(days=days_back)).isoformat()
-    to_date = _now_ist().date().isoformat()
+    # Dec 31 2026: this can now run after a login during the session; today's bar is unfinished then, so stop at yesterday
+    _n = _now_ist()
+    to_date = (_n.date() - timedelta(days=1 if 540 <= _n.hour * 60 + _n.minute < 945 else 0)).isoformat()
 
     total_bars = 0
     for sym in all_symbols:

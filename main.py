@@ -591,6 +591,8 @@ async def lifespan(app: FastAPI):
                 STOCK_NSE_MAP.update({s: f"NSE:{s}" for s in TOP30})
             _UNIVERSE_DONE = _n.date()
             new_set = set(TOP30)
+            from services.new_fno import sync_copies
+            sync_copies(TOP30)
             added, removed = new_set - old_set, old_set - new_set
             # Nov 12 2026: remember the universe in the database so a restart/redeploy can't drop a new F&O stock
             # (SYRMA, CUB and 4 others were missing 2-9 Nov after the in-memory list reset).
@@ -610,13 +612,16 @@ async def lifespan(app: FastAPI):
                   f"(+{len(added)}/-{len(removed)})"
                   + (f" added={sorted(added)}" if added else "")
                   + (f" removed={sorted(removed)}" if removed else ""))
+            _record_job_status(get_supabase(), "fno_universe", "success", detail=_n.date().isoformat(), records_count=len(TOP30))
+            if added:
+                _run_spot_bars_heal_job()  # price history of a new stock, if the history login is there
         except Exception as e:
             print(f"[fno_universe] daily refresh job failed: {e}")
     for _h, _m in ((8, 35), (8, 55), (9, 10)):
         scheduler.add_job(_run_fno_universe_refresh_job, "cron", hour=_h, minute=_m, timezone="Asia/Kolkata",
                           id="fno_universe_refresh" if _h == 8 and _m == 35 else f"fno_universe_refresh_{_h}{_m:02d}")
     global _after_data_login_jobs
-    _after_data_login_jobs = [_run_fno_universe_refresh_job]
+    _after_data_login_jobs = [_run_fno_universe_refresh_job, lambda after_login=True: _run_lot_size_refresh_job()]
 
     def _after_restart():
         # A restart later in the day: the login is already there, so catch up on the same work once
@@ -625,6 +630,11 @@ async def lifespan(app: FastAPI):
         from services.kite_auth import get_token_from_supabase
         if get_token_from_supabase():
             _after_data_login()
+        try:
+            from services.new_fno import night_catch_up
+            night_catch_up(get_supabase())
+        except Exception as e:
+            print(f"[new_fno] catch-up after the restart failed: {e}")
     import threading as _thr
     _thr.Thread(target=_after_restart, daemon=True).start()
 
@@ -641,6 +651,8 @@ async def lifespan(app: FastAPI):
                 TOP30.extend(_missing)
                 _iv.SYMBOLS.extend([m for m in _missing if m not in _iv.SYMBOLS])
                 STOCK_NSE_MAP.update({m: f"NSE:{m}" for m in _missing})
+            from services.new_fno import sync_copies
+            sync_copies(TOP30)
             print(f"[fno_universe] restored {len(_missing)} saved stocks at startup: {_missing}")
         except Exception as _e:
             print(f"[fno_universe] restore failed (using startup list): {_e}")
@@ -859,6 +871,18 @@ async def lifespan(app: FastAPI):
             except Exception:
                 pass
     scheduler.add_job(_run_spot_bars_heal_job, "cron", hour=8, minute=50, timezone="Asia/Kolkata", id="spot_bars_heal")
+    from services import trading_bot_login as _tbl
+    _tbl.after_login[:] = [_run_spot_bars_heal_job]  # Dec 31 2026: also right after the history login, whenever it comes
+
+    def _add_fno_stocks(names):
+        # Only appends: a job may be walking the list
+        import api.iv_analysis as _iv
+        from services.new_fno import sync_copies
+        _new = [x for x in names if x not in TOP30 and x not in INDICES]
+        STOCK_NSE_MAP.update({x: f"NSE:{x}" for x in _new})
+        _iv.SYMBOLS.extend([x for x in _new if x not in _iv.SYMBOLS])
+        TOP30.extend(_new)
+        sync_copies(TOP30)
 
     def _run_lot_size_refresh_job():
         try:
@@ -939,11 +963,27 @@ async def lifespan(app: FastAPI):
                 # Marker read by /data-status so the page can say "Final" only when it is true.
                 _record_job_status(_gs3(), "fut_oi_final", "success", detail=_written)
             if _written:
+                _added = []
+                try:
+                    from services.new_fno import add_missing_stocks
+                    _added = add_missing_stocks(_gs3(), _written, _add_fno_stocks)
+                except Exception as e:
+                    print(f"[new_fno] list not compared with NSE: {e}")
                 try:
                     from services.fut_history_backfill import fill_new_stocks
                     fill_new_stocks(_gs3(), _written)
                 except Exception as e:
                     print(f"[fut_backfill] new stocks not filled: {e}")
+                if _added:
+                    from services.new_fno import complete_new_stocks, tell_owner
+                    try:
+                        complete_new_stocks(_gs3(), _written, _added, heal=_run_spot_bars_heal_job)
+                    except Exception as e:
+                        print(f"[new_fno] not everything could be filled: {e}")
+                    try:
+                        tell_owner(_gs3(), _written, _added)
+                    except Exception as e:
+                        print(f"[new_fno] message not sent: {e}")
                 from services.fut_oi_final import refresh_eod_caches
                 refresh_eod_caches(_gs3())
         except Exception as e:
@@ -978,6 +1018,11 @@ async def lifespan(app: FastAPI):
                     print(f"[official_close_sync] {_sr}")
                 except Exception as _e7:
                     print(f"[official_close_sync] failed: {_e7}")
+                try:
+                    from services.new_fno import fill_daily_cpr
+                    fill_daily_cpr(_gs6(), _w)  # stocks that were not captured live today
+                except Exception as _e9:
+                    print(f"[new_fno] next-day CPR not completed: {_e9}")
                 # Dec 23 2026: closes are final now -> rebuild the saved copies (expiry-week Positional moves to today here)
                 try:
                     from services.fut_oi_final import refresh_eod_caches
@@ -998,7 +1043,7 @@ async def lifespan(app: FastAPI):
             run_data_quality(_gs5(), kind=kind)
         except Exception as e:
             print(f"[data_quality] {kind} run failed: {e}")
-    for _k, _h, _m in (("early", 8, 5), ("evening", 20, 45), ("morning", 9, 5), ("preopen", 9, 8), ("live", 9, 45)):
+    for _k, _h, _m in (("early", 8, 5), ("evening", 20, 45), ("morning", 9, 5), ("preopen", 9, 8), ("open", 9, 22), ("live", 9, 45)):
         scheduler.add_job(_run_data_quality, "cron", args=[_k], hour=_h, minute=_m, timezone="Asia/Kolkata",
                           id=f"data_quality_{_k}", misfire_grace_time=900)
 

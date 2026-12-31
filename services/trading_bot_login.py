@@ -11,6 +11,9 @@ import time
 import requests
 
 
+after_login = []  # filled by main.py: work that needs the price-history login
+
+
 def status():
     from services.kite_auth import HISTORICAL_API_KEY, HISTORICAL_API_SECRET, _get_historical_token_from_supabase, main_app_has_history
     ready = bool(HISTORICAL_API_KEY and HISTORICAL_API_SECRET)
@@ -79,6 +82,11 @@ def _catch_up(days=10):
             append_vix_daily_close()
     except Exception as e:
         print(f"[trading_bot] catch-up failed: {e}")
+    for job in list(after_login):
+        try:
+            job()
+        except Exception as e:
+            print(f"[trading_bot] after login: {e}")
 
 
 def _after_close():

@@ -3,9 +3,10 @@
 Plain, deterministic checks that catch the kind of silent problems we found by hand: a morning job failing for
 weeks, bars that disagree with the exchange, closing OI that never got corrected, symbols with missing days.
 
-Three runs a day (all on trading days only):
+Runs (all on trading days only):
   evening  20:45 IST  - after the nightly final-OI job: did final data get written, does it match NSE, are rows complete
   morning  09:05 IST  - after the 08:50 history job: did it run, is the Kite session alive
+  open     09:22 IST  - was today's F&O stock list read, is every stock on it being captured
   live     09:45 IST  - 30 minutes into the session: are live snapshots flowing
 
 Every check stores its result in job_status as "dq:<check>" (status success / warn / fail) so /admin/job-status and
@@ -233,10 +234,21 @@ def _check_expiry_rehearsal(sb, today):
     return run_expiry_rehearsal(sb, today)
 
 
+def _check_stock_list_nse(sb, today):
+    from services.new_fno import missing_stocks
+    got = missing_stocks(today.isoformat())
+    if got is None:
+        return OK, "NSE's F&O file is not out yet; compared when it arrives"
+    names, total = got
+    if names:
+        return FAIL, f"{len(names)} F&O stock(s) in NSE's file are not on our list: {', '.join(names[:12])}"
+    return OK, f"all {total} stocks in NSE's F&O file are on our list"
+
+
 EVENING = [("final_oi_written", _check_final_oi_written), ("oi_matches_nse", _check_oi_matches_nse), ("oi_audit", _check_oi_audit),
            ("summary_rows", _check_summary_rows), ("symbol_gaps", _check_symbol_gaps), ("sectors", _check_sectors), ("bars", _check_bars), ("official_prices", _check_official_prices), ("bars_final", _check_bars_final),
            ("pcr_daily", _check_pcr_daily), ("snapshot_close", _check_snapshot_close),
-           ("pages", _check_pages), ("totals", _check_totals), ("expiry_rehearsal", _check_expiry_rehearsal)]
+           ("stock_list_nse", _check_stock_list_nse), ("pages", _check_pages), ("totals", _check_totals), ("expiry_rehearsal", _check_expiry_rehearsal)]
 
 
 # ---------------------------------------------------------------- morning / live checks
@@ -294,12 +306,38 @@ def _check_pcr_live(sb, today):
     return (OK if age <= 25 else FAIL), f"latest PCR point {age:.0f} min ago"
 
 
+def _check_stock_list(sb, today):
+    r = sb.from_("job_status").select("detail,records_count").eq("job_name", "fno_universe").limit(1).execute().data or []
+    if not r or str(r[0].get("detail") or "")[:10] != today.isoformat():
+        return FAIL, "today's F&O stock list has not been read from Zerodha (no login yet?). It is read right after the login."
+    return OK, f"stock list read today, {r[0].get('records_count')} stocks"
+
+
+def _check_all_captured(sb, today):
+    """Every stock on the list has a futures row in one of today's captures."""
+    from services.new_fno import _tracked
+    t = sb.from_("oi_snapshots").select("timestamp").eq("symbol", "NIFTY").eq("option_type", "FUT").gte("timestamp", f"{today}T03:40:00+00:00") \
+        .order("timestamp", desc=True).limit(12).execute().data or []
+    seen = set()
+    for ts in sorted({x["timestamp"] for x in t}):
+        seen |= {x["symbol"] for x in sb.from_("oi_snapshots").select("symbol").eq("timestamp", ts).eq("option_type", "FUT").limit(1000).execute().data or []}
+    if not seen:
+        return FAIL, "no live data captured since the open"
+    names = _tracked()
+    lost = sorted(set(names) - seen)
+    if lost:
+        return FAIL, f"{len(lost)} stock(s) not captured since the open: {', '.join(lost[:12])}"
+    return OK, f"all {len(names)} stocks captured since the open"
+
+
 MORNING = [("heal_job", _check_heal_job), ("official_prices", _check_official_prices_prev), ("oi_audit", _check_oi_audit_prev), ("kite_session", _check_kite_session)]
 # Dec 28 2026: what members see before the open; 9:05 corrects and re-checks the stored data, this looks at the pages after it
 PREOPEN = [("pages_morning", lambda sb, today: _check_pages(sb, today, "morning")),
            ("totals_preopen", lambda sb, today: _check_totals_prev(sb, today, warm_only=True))]
 # 8:05, after the last NSE correction of the night (22:00): leaves an hour to fix a wrong total before members trade on it
 EARLY = [("totals_morning", _check_totals_prev)]
+# Dec 31 2026: 7 stocks new to F&O were missed for two days without a word
+OPEN = [("stock_list", _check_stock_list), ("all_captured", _check_all_captured)]
 LIVE = [("live_snapshots", _check_live_snapshots), ("pcr_live", _check_pcr_live)]
 
 
@@ -312,7 +350,7 @@ def run_data_quality(supabase, kind="evening", notify=True, force=False):
         if not force:
             return {"skipped": "not a trading day"}
         today = get_prev_trading_day(today)
-    checks = {"evening": EVENING, "morning": MORNING, "preopen": PREOPEN, "early": EARLY, "live": LIVE}[kind]
+    checks = {"evening": EVENING, "morning": MORNING, "preopen": PREOPEN, "early": EARLY, "live": LIVE, "open": OPEN}[kind]
     if kind in ("evening", "morning") and not force:
         # Dec 22 2026: correct first, then verify. A rebuild after a restart would otherwise bring the 15:36 price back.
         try:
