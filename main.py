@@ -1483,6 +1483,8 @@ from services.earnings_calendar import router as earnings_router
 app.include_router(earnings_router, tags=["Earnings"])
 from api.price_alerts import router as price_alerts_router
 app.include_router(price_alerts_router, tags=["PriceAlerts"])
+from api.reality_check import router as reality_check_router   # preview, owner only
+app.include_router(reality_check_router, tags=["RealityCheck"])
 
 app.add_middleware(
     CORSMiddleware,
