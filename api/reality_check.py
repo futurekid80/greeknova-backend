@@ -96,6 +96,58 @@ def _move_needed(is_call, fwd, k, t_later, iv, prem):
     return hi
 
 
+def _levels(is_call, spot, path, bars, signal):
+    """Which highs (calls) or lows (puts) has the price crossed? path: today's [(datetime IST, price)], 5-minute prices.
+    With a signal today, the hour and day levels are those standing when it came, so 'crossed' means crossed after it."""
+    beyond = (lambda p, l: p > l) if is_call else (lambda p, l: p < l)
+    best = max if is_call else min
+    word = "high" if is_call else "low"
+    out = []
+    if path:
+        cut = None
+        if signal:
+            try:
+                h, m = int(str(signal["first_seen"])[:2]), int(str(signal["first_seen"])[3:5])
+                cut = path[0][0].replace(hour=h, minute=m, second=59)
+            except (ValueError, TypeError):
+                cut = None
+            if cut and (not [1 for t, _ in path if t <= cut] or (h, m) < (9, 20)):
+                cut = None
+        if cut:
+            bef, aft = [x for x in path if x[0] <= cut], [x for x in path if x[0] > cut]
+            hour = [p for t, p in bef if t > cut - timedelta(minutes=61)]
+            sets = [(f"Hour {word}", best(hour) if hour else None, aft), (f"Day {word}", best(p for _, p in bef), aft)]
+        else:
+            last = path[-1][0]
+            mins = last.hour * 60 + last.minute - 555
+            start = 555 + 60 * (mins // 60 - 1)                 # the last full hour, counted from 9:15
+            hour = [(t, p) for t, p in path if start <= t.hour * 60 + t.minute < start + 60] if mins >= 60 else []
+            sets = [(f"Last hour's {word}", best(p for _, p in hour) if hour else None, [x for x in path if hour and x[0] > hour[-1][0]]),
+                    (f"Day {word}", best(p for _, p in path[:-1]) if len(path) > 1 else None, path[-1:])]
+        for name, lv, aft in sets:
+            if lv is None:
+                continue
+            t = next((t for t, p in aft if beyond(p, lv)), None)
+            out.append({"name": name, "level": lv, "crossed_at": t.strftime("%H:%M") if t else None,
+                        "beyond": beyond(spot, lv), "points": abs(spot - lv)})
+        since = cut.strftime("%H:%M") if cut else None
+    else:
+        since = None
+    col = "high" if is_call else "low"
+    if bars:
+        lv = _f(bars[0].get(col))
+        if lv:
+            out.append({"name": f"Previous day {word}", "level": lv, "crossed_at": None, "beyond": beyond(spot, lv), "points": abs(spot - lv)})
+        wk = lambda d: datetime.fromisoformat(str(d)[:10]).isocalendar()[:2]
+        cur = (path[-1][0] if path else datetime.fromisoformat(str(bars[0]["trade_date"])[:10])).isocalendar()[:2]
+        older = [b for b in bars if wk(b["trade_date"]) < cur]
+        pw = [_f(b[col]) for b in older if wk(b["trade_date"]) == wk(older[0]["trade_date"]) and _f(b.get(col))]
+        if pw:
+            lv = best(pw)
+            out.append({"name": f"Previous week {word}", "level": lv, "crossed_at": None, "beyond": beyond(spot, lv), "points": abs(spot - lv)})
+    return {"since": since, "rows": out, "beyond": sum(1 for x in out if x["beyond"])} if out else None
+
+
 def build(symbol, opt_type="CE", strike=None, sb=None):
     sb = sb or get_supabase()
     symbol = symbol.upper().strip()
@@ -215,6 +267,15 @@ def build(symbol, opt_type="CE", strike=None, sb=None):
                        "time": str(e["first_seen"])[:5], "price": _f(e.get("close")),
                        "cases": RECORD.get((e["direction"], e["event_type"], e["timeframe"]))} for e in ev]
     out["record_as_of"] = RECORD_AS_OF
+    day0 = (_ts(now) + IST).date()
+    px = (sb.from_("cmp_prices").select("cmp,timestamp").eq("symbol", symbol)
+          .gte("timestamp", (datetime(day0.year, day0.month, day0.day) - IST).isoformat() + "+00:00")
+          .order("timestamp").limit(200).execute().data or [])
+    path = [(_ts(x["timestamp"]) + IST, _f(x["cmp"])) for x in px if _f(x.get("cmp"))]
+    path = [(t, p) for t, p in path if 555 <= t.hour * 60 + t.minute <= 942]
+    want = "Bullish" if is_call else "Bearish"
+    sig = next((e for e in ev if e["direction"] == want and str(e["first_seen"])[:5] >= "09:20"), None)
+    out["levels"] = _levels(is_call, spot, path, bars, sig)
     for k0 in [q for q in _CACHE if q[0] != now]:
         _CACHE.pop(k0, None)
     _CACHE[key] = out
