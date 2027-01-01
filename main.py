@@ -393,7 +393,9 @@ async def lifespan(app: FastAPI):
     # computing and caching something nobody reads.
 
     # ── GreekNova jobs (unchanged) ─────────────────────────────────────────
-    scheduler.add_job(run_full_capture, "interval", minutes=5, id="full_capture")
+    # Jan 1 2027: on the market clock (9:15:15, 9:20:15 ... 15:40:15). It was "every 5 minutes since the last restart", so the first
+    # update of the day came anywhere between 9:15 and 9:19. No hour limit here: the function itself knows the sessions.
+    scheduler.add_job(run_full_capture, "cron", minute="*/5", second=15, timezone="Asia/Kolkata", id="full_capture", max_instances=1, coalesce=True)
     def _run_cas_indicative_job():
         try:
             from services.cas_indicative import capture_cas_indicative
@@ -771,8 +773,8 @@ async def lifespan(app: FastAPI):
     def _run_option_stealth_job():
         """Every 5 min, 9:15-15:35 IST (Oct 31 2026): scan all three Option
         Strike Stealth Buildup windows and persist hits to
-        option_stealth_events. Fires 45s past each 5-min mark to give the
-        snapshot capture time to land. Self-gates to trading days/hours."""
+        option_stealth_events. Fires 2 min 30 s past each 5-min mark: the
+        capture starts at :15 and is saved about 100 s later (Jan 1 2027). Self-gates to trading days/hours."""
         try:
             from utils.market_calendar import is_trading_day, is_special_session, today_ist
             from datetime import datetime as _dt
@@ -796,7 +798,7 @@ async def lifespan(app: FastAPI):
             print(f"[OptionStealth] tick: {_res}")
         except Exception as e:
             print(f"[OptionStealth] tick job failed: {e}")
-    scheduler.add_job(_run_option_stealth_job, "cron", hour="9-15", minute="*/5", second=45, timezone="Asia/Kolkata", id="option_stealth_tick", max_instances=1, coalesce=True)
+    scheduler.add_job(_run_option_stealth_job, "cron", hour="9-15", minute="2-57/5", second=30, timezone="Asia/Kolkata", id="option_stealth_tick", max_instances=1, coalesce=True)
 
     def _run_war_zone_log_job():
         """Every 30 min 9:30-15:30 IST (Nov 2 2026): record War Zone stocks (see services/war_zone_log.py)."""
