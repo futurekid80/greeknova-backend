@@ -323,6 +323,22 @@ def _find_active_pattern(bars):
     return None
 
 
+def _find_breakdown(bars):
+    """Breakdown (Jan 1 2027, member request): the same burst -> pause -> cross rule turned upside down -- price trades
+    BELOW the burst day's low. Runs the breakout rule on a price-mirrored copy, so both sides always use one definition.
+    Returns a row with state 'breakdown' only on the day it happens, or None."""
+    neg = lambda x: None if x is None else -x
+    hit = _find_active_pattern([{**b, "open": neg(b.get("open")), "close": neg(b.get("close")),
+                                 "high": neg(b.get("low")), "low": neg(b.get("high"))} for b in bars
+                                if b.get("low") is not None and b.get("high") is not None])
+    if not hit or hit["state"] != "breakout":
+        return None
+    day = next(b for b in bars if b["trade_date"] == hit["burst_date"])
+    hit.update(state="breakdown", burst_high=day["high"], burst_low=day["low"],
+               burst_is_green=(day["close"] >= day["open"]) if day.get("open") is not None and day.get("close") is not None else None)
+    return hit
+
+
 def _find_tower_day(bars):
     """Checks ONLY the most recent bar (today) against the trailing
     TOWER_LOOKBACK_DAYS average -- a live, daily-refreshing signal, not a
@@ -426,6 +442,7 @@ def get_volume_breakout_scan(supabase, symbols):
         live_vol[sym] = max(live_vol.get(sym, 0), vol)  # cumulative, so max = latest
 
     results = []
+    breakdowns = []
     tower_results = []
     for sym, bars in by_symbol.items():
         bars_sorted = sorted(bars, key=lambda b: b["trade_date"])
@@ -477,6 +494,12 @@ def get_volume_breakout_scan(supabase, symbols):
             pattern["cmp"] = live_last.get(sym) or (bars_sorted[-1]["close"] if bars_sorted else None)
             results.append(pattern)
 
+        down = None if pattern and pattern["state"] == "breakout" else _find_breakdown(bars_sorted)
+        if down:
+            down["symbol"] = sym
+            down["cmp"] = live_last.get(sym) or bars_sorted[-1]["close"]
+            breakdowns.append(down)
+
         tower = _find_tower_day(bars_sorted)
         if tower:
             tower["symbol"] = sym
@@ -489,6 +512,7 @@ def get_volume_breakout_scan(supabase, symbols):
         "scanned": len(by_symbol),
         "matches": len(results),
         "results": results,
+        "breakdowns": sorted(breakdowns, key=lambda r: (not r["confirmed"], -(r.get("breakout_vol_ratio") or 0))),
         "tower_days": tower_results,
         "tower_matches": len(tower_results),
         "generated_at": _now_ist().isoformat(),
