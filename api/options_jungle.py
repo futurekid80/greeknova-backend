@@ -9,6 +9,29 @@ _vol_persistence: dict = {}
 _all_snapshots_today: set = set()  # all timestamps seen today
 _all_snapshots_date: str = ""
 
+BURST_MIN_X = 3.0           # last 5 minutes' volume against the contract's own average 5 minutes so far today
+BURST_MIN_VALUE = 500000    # premium traded in those 5 minutes (Rs 5 lakh): a jump from 2 lots to 4 is not news
+BURST_MIN_INTERVALS = 3     # at least 15 minutes of trading before there is a "usual"
+
+
+def _burst(old_vol, new_vol, price, ts_old, ts_new):
+    """Jan 1 2027: (times usual, Rs traded) for the last update, or None when it is not a burst.
+    Growth of the day's total gave 1,182 signals at 9:35 and 33 at 14:35 (31 Dec); this one (at 5x) 16 to 60 all day."""
+    dv, value = new_vol - old_vol, (new_vol - old_vol) * price
+    if dv <= 0 or value < BURST_MIN_VALUE:
+        return None
+    a, b = (datetime.fromisoformat(t.replace("Z", "+00:00")) for t in (ts_old, ts_new))
+    if a.date() != b.date():
+        return None
+    before = (a.hour * 60 + a.minute + a.second / 60 - 225) / 5     # 5-minute steps from 9:15 IST to the previous update
+    step = (b - a).total_seconds() / 300
+    if before < BURST_MIN_INTERVALS or step <= 0:
+        return None
+    usual = old_vol / before
+    x = (dv / step) / usual if usual > 0 else 999.0
+    return (round(min(x, 999.0), 1), round(value)) if x >= BURST_MIN_X else None
+
+
 def get_options_jungle(oi_threshold: float = 10.0, vol_threshold: float = 50.0, date: str = None, strike_zone: str = "all"):
     global _oi_persistence, _vol_persistence
     supabase = get_supabase()
@@ -188,6 +211,7 @@ def get_options_jungle(oi_threshold: float = 10.0, vol_threshold: float = 50.0, 
 
     oi_spikes = []
     vol_spikes = []
+    vol_bursts = []
 
     for row in new_data:
         key = f"{row['symbol']}_{row['tradingsymbol']}"
@@ -286,6 +310,16 @@ def get_options_jungle(oi_threshold: float = 10.0, vol_threshold: float = 50.0, 
                 "gaps":            max(0, gaps),
             })
 
+        # ── Volume burst (Volume Spikes tab) ──────────────────────────────────
+        if opt_type in ("CE", "PE"):
+            _b = _burst(old_vol, new_vol, new_ltp, ts_old, ts_new)
+            if _b:
+                vol_bursts.append({
+                    **base, "old_volume": old_vol, "new_volume": new_vol, "vol_pct": vol_pct, "oi_pct": oi_pct,
+                    "vol_5m": vol_change, "x_usual": _b[0], "value_5m": _b[1],
+                    "vol_signal": "FRESH_BUILD" if oi_pct > 5 else "UNWINDING" if oi_pct < -5 else "CHURN",
+                })
+
         # ── Volume Spike ──────────────────────────────────────────────────────
         if old_vol >= 10000 and vol_pct >= vol_threshold:
             if oi_pct > 5:
@@ -319,6 +353,7 @@ def get_options_jungle(oi_threshold: float = 10.0, vol_threshold: float = 50.0, 
 
     oi_spikes.sort(key=lambda x: abs(x["oi_pct"]), reverse=True)
     vol_spikes.sort(key=lambda x: x["vol_pct"], reverse=True)
+    vol_bursts.sort(key=lambda x: (x["x_usual"], x["value_5m"]), reverse=True)
 
     return {
         "date":          today,
@@ -332,6 +367,8 @@ def get_options_jungle(oi_threshold: float = 10.0, vol_threshold: float = 50.0, 
         "strike_zone":   strike_zone,
         "oi_spikes":     oi_spikes[:100],
         "vol_spikes":    vol_spikes[:100],
+        "vol_bursts":    vol_bursts[:150],
+        "burst_min_value": BURST_MIN_VALUE,
         "oi_total":      len(oi_spikes),
         "vol_total":     len(vol_spikes),
     }
