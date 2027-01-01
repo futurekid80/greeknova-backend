@@ -148,7 +148,47 @@ def _levels(is_call, spot, path, bars, signal):
     return {"since": since, "rows": out, "beyond": sum(1 for x in out if x["beyond"])} if out else None
 
 
-def build(symbol, opt_type="CE", strike=None, sb=None):
+def _writer(is_call, spot, k, prem, F, T, iv, bars, rng, results):
+    """The same option seen by someone who sold it: room to the strike, what standing still earns, what goes wrong.
+    bars: completed daily bars, newest first (up to a year)."""
+    sign = 1 if is_call else -1
+    room = sign * (k - spot)
+    w = {"room_points": room, "room_pct": room / spot * 100, "room_days": room / rng if rng else None, "results": results}
+    val = lambda f: _b76(f, k, T, iv, is_call)
+    if iv:
+        wait = WAIT_DAYS if T * 365 > WAIT_DAYS + 1 else 1
+        w["wait_days"] = wait
+        w["still_1d"] = prem - _b76(F, k, T - 1 / 365, iv, is_call)
+        w["still_wait"] = prem - _b76(F, k, T - wait / 365, iv, is_call)
+        if rng:
+            w["normal_day_against"] = prem - val(F + sign * rng)
+    b = [x for x in reversed(bars) if _f(x.get("high")) and _f(x.get("low")) and _f(x.get("close"))]
+    c = [_f(x["close"]) for x in b]
+    if len(c) >= 21:
+        # priced-in daily move against what the stock has really done, both as an average close-to-close move
+        if iv:
+            w["priced_move"] = spot * iv * (1 / 252) ** 0.5 * 0.798
+        w["actual_move"] = sum(abs(c[i] / c[i - 1] - 1) for i in range(len(c) - 20, len(c))) / 20 * spot
+    if len(c) >= 60:
+        moves = [sign * (c[i] / c[i - 1] - 1) for i in range(1, len(c))]
+        worst = max(moves)
+        w["worst_day_pct"] = sign * worst * 100
+        if iv and worst > 0:
+            w["worst_day_against"] = prem - val(F * (1 + sign * worst))
+        n = max(1, round(T * 365 * 5 / 7))
+        if room > 0 and len(c) >= n + 60:
+            need = room / spot
+            hit = tot = 0
+            for i in range(len(c) - n):
+                nxt = b[i + 1:i + 1 + n]
+                far = max(_f(x["high"]) / c[i] - 1 for x in nxt) if is_call else max(1 - _f(x["low"]) / c[i] for x in nxt)
+                tot += 1
+                hit += far >= need
+            w["reach"] = {"hit": hit, "of": tot, "days": n}
+    return w
+
+
+def build(symbol, opt_type="CE", strike=None, sb=None, view="buyer"):
     sb = sb or get_supabase()
     symbol = symbol.upper().strip()
     opt_type = "PE" if str(opt_type).upper() == "PE" else "CE"
@@ -157,7 +197,8 @@ def build(symbol, opt_type="CE", strike=None, sb=None):
     now, hour, prev = _snapshot_times(sb)
     if not now:
         return {"error": "No market data yet."}
-    key = (now, symbol, opt_type, strike)
+    writer = view == "writer"
+    key = (now, symbol, opt_type, strike, writer)
     if key in _CACHE:
         return _CACHE[key]
     R = {"now": _rows(sb, symbol, now), "hour": _rows(sb, symbol, hour), "prev": _rows(sb, symbol, prev)}
@@ -194,6 +235,12 @@ def build(symbol, opt_type="CE", strike=None, sb=None):
     k = _f(strike) if strike is not None else max(near[:9], key=added)
     if strike is None and added(k) <= 0:
         k = near[0]
+    if strike is None and writer:
+        # seller's view opens on the out-of-the-money strike holding the most open interest
+        otm = [x for x in priced if (x > spot if is_call else x < spot) and abs(x / spot - 1) < 0.15]
+        if otm:
+            k = max(otm, key=lambda x: cn[x].get("oi") or 0)
+            near = sorted(otm, key=lambda x: abs(x - spot))[:12]
     row = cn[k]
     prem = _f(row["last_price"])
     T = _years_to(exp, now)
@@ -222,8 +269,8 @@ def build(symbol, opt_type="CE", strike=None, sb=None):
             "iv_to_usual": _b76(F, k, T, usual / 100, is_call) - prem if usual else None,
         }
     bars = (sb.from_("spot_daily_bars").select("trade_date,high,low,close").eq("symbol", symbol)
-            .lt("trade_date", (_ts(now) + IST).date().isoformat()).order("trade_date", desc=True).limit(14).execute().data or [])
-    rng = [_f(b["high"]) - _f(b["low"]) for b in bars if _f(b.get("high")) and _f(b.get("low"))]
+            .lt("trade_date", (_ts(now) + IST).date().isoformat()).order("trade_date", desc=True).limit(250 if writer else 14).execute().data or [])
+    rng = [_f(b["high"]) - _f(b["low"]) for b in bars[:14] if _f(b.get("high")) and _f(b.get("low"))]
     if len(rng) >= 10:
         out["normal_range"] = sum(rng) / len(rng)
         out["normal_range_pct"] = out["normal_range"] / spot * 100
@@ -273,9 +320,15 @@ def build(symbol, opt_type="CE", strike=None, sb=None):
           .order("timestamp").limit(200).execute().data or [])
     path = [(_ts(x["timestamp"]) + IST, _f(x["cmp"])) for x in px if _f(x.get("cmp"))]
     path = [(t, p) for t, p in path if 555 <= t.hour * 60 + t.minute <= 942]
-    want = "Bullish" if is_call else "Bearish"
+    up = is_call != writer          # a sold call is helped by a fall, a sold put by a rise
+    want = "Bullish" if up else "Bearish"
     sig = next((e for e in ev if e["direction"] == want and str(e["first_seen"])[:5] >= "09:20"), None)
-    out["levels"] = _levels(is_call, spot, path, bars, sig)
+    out["levels"] = _levels(up, spot, path, bars[:14], sig)
+    out["view"] = "writer" if writer else "buyer"
+    if writer:
+        res = (sb.from_("earnings_calendar").select("result_date").eq("symbol", symbol).gte("result_date", day0.isoformat())
+               .lte("result_date", exp).order("result_date").limit(1).execute().data or [])
+        out["writer"] = _writer(is_call, spot, k, prem, F, T, iv, bars, out.get("normal_range"), res[0]["result_date"] if res else None)
     for k0 in [q for q in _CACHE if q[0] != now]:
         _CACHE.pop(k0, None)
     _CACHE[key] = out
@@ -325,6 +378,6 @@ async def names(request: Request):
 
 
 @router.get("/reality-check/{symbol}")
-async def card(request: Request, symbol: str, type: str = "CE", strike: float = None):
+async def card(request: Request, symbol: str, type: str = "CE", strike: float = None, view: str = "buyer"):
     bad = await _owner(request)
-    return bad or await run_in_threadpool(build, symbol, type, strike)
+    return bad or await run_in_threadpool(build, symbol, type, strike, None, view)
