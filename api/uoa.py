@@ -4,9 +4,6 @@ import time as time_module
 from services.technical_levels import compute_levels, confirmation_for_bias
 from services.strike_zones import build_strike_index_map, strikes_away, in_zone
 
-# Persistence cache
-_signal_history: dict = {}
-
 # ── Result cache — UOA is expensive, cache for 4 mins during market ──────────
 # BUG FIX (Oct 18 2026): this used to be a single global (_uoa_cache,
 # _uoa_cache_time) shared across every `date`/`strike_zone` combination --
@@ -61,6 +58,118 @@ def is_post_market() -> bool:
         return True
     total = now_utc.hour * 60 + now_utc.minute
     return total > MARKET_CLOSE_UTC
+
+def classify_contract(opt_type, strike, cmp, day_high, new_oi, new_vol, new_ltp, open_ltp, open_vol, min30_oi, min30_vol):
+    """One contract at one update -> its signal, or None. Used for the live list and for counting the day's earlier updates."""
+    if new_vol < 100000:
+        return None
+
+    ltp_chg_from_open = ((new_ltp - open_ltp) / open_ltp * 100) if open_ltp > 0 else 0
+    price_rising  = ltp_chg_from_open > 2.0
+    price_falling = ltp_chg_from_open < -2.0
+
+    oi_chg_30min = ((new_oi - min30_oi) / min30_oi * 100) if min30_oi > 0 else 0
+    oi_rising    = oi_chg_30min > 2.0
+    oi_falling   = oi_chg_30min < -2.0
+
+    stock_day_high = day_high
+    at_day_high = False
+    day_high_pct = None
+    if stock_day_high > 0 and cmp > 0:
+        day_high_pct = round((stock_day_high - cmp) / cmp * 100, 2)
+        at_day_high = day_high_pct <= 0.5 and opt_type == 'CE'
+
+    vols = [v for v in (open_vol, min30_vol) if v]
+    avg = sum(vols) / len(vols) if vols else new_vol
+    vol_ratio    = new_vol / avg if avg > 0 else 1
+    vol_oi_ratio = new_vol / new_oi if new_oi > 0 else 0
+    vol_chg_30m  = ((new_vol - min30_vol) / min30_vol * 100) if min30_vol > 0 else 0
+
+    if cmp > 0:
+        dist_pct = ((strike - cmp) / cmp * 100)
+        is_otm   = (opt_type == 'CE' and strike > cmp) or (opt_type == 'PE' and strike < cmp)
+        otm_pct  = abs(dist_pct) if is_otm else 0
+    else:
+        otm_pct = 0
+        is_otm  = False
+
+    score = 0
+    if vol_ratio > 6:      score += 2
+    elif vol_ratio > 4:    score += 1
+    if vol_oi_ratio > 4:   score += 2
+    elif vol_oi_ratio > 2: score += 1
+    if otm_pct > 3 and new_vol > 200000: score += 1
+    if abs(oi_chg_30min) > 10 and vol_chg_30m > 20: score += 1
+    if at_day_high and oi_rising and opt_type == 'CE': score += 1
+    if opt_type == 'PE' and oi_rising and price_falling: score += 1
+
+    if score < 3:
+        return None
+
+    if oi_rising and price_rising:
+        if opt_type == 'CE':
+            signal_type = "LONG_BUILDUP"
+            signal_desc = "CE OI building last 30 mins · price rising from open · call accumulation observed"
+            bias = "BULLISH"
+        else:
+            signal_type = "SHORT_BUILDUP"
+            signal_desc = "PE OI building last 30 mins · price rising from open · put accumulation observed"
+            bias = "BEARISH"
+    elif oi_rising and price_falling:
+        if opt_type == 'CE':
+            signal_type = "CALL_WRITING"
+            signal_desc = "CE OI rising · price falling from open · call writer activity observed"
+            bias = "BEARISH"
+        else:
+            signal_type = "PUT_WRITING"
+            signal_desc = "PE OI rising · price falling from open · put writer activity observed"
+            bias = "BULLISH"
+    elif oi_falling and price_rising:
+        if opt_type == 'CE':
+            signal_type = "SHORT_COVERING"
+            signal_desc = "CE OI reducing · price rising from open · call short positions unwinding"
+            bias = "BULLISH"
+        else:
+            signal_type = "LONG_UNWINDING"
+            signal_desc = "PE OI reducing · price rising from open · put long positions exiting"
+            bias = "BULLISH"
+    elif oi_falling and price_falling:
+        if opt_type == 'CE':
+            signal_type = "LONG_UNWINDING"
+            signal_desc = "CE OI reducing · price falling from open · call long positions exiting"
+            bias = "BEARISH"
+        else:
+            signal_type = "SHORT_COVERING"
+            signal_desc = "PE OI reducing · price falling from open · put short positions unwinding"
+            bias = "BEARISH"
+    elif vol_oi_ratio > 2 and not oi_rising and not oi_falling:
+        if price_rising:
+            signal_type = "BUYER_DOMINATED"
+            signal_desc = "High volume · flat OI · price above open · buying interest observed"
+            bias = "BULLISH" if opt_type == "CE" else "BEARISH"
+        elif price_falling:
+            signal_type = "SELLER_DOMINATED"
+            signal_desc = "High volume · flat OI · price below open · selling pressure observed"
+            bias = "BEARISH" if opt_type == "CE" else "BULLISH"
+        else:
+            return None
+    elif otm_pct > 3 and new_vol > 200000:
+        signal_type = "FAR_OTM_ACTIVITY"
+        signal_desc = f"{otm_pct:.1f}% OTM · heavy volume · possible hedging or speculative interest"
+        bias = "BULLISH" if opt_type == "PE" else "BEARISH"
+    elif vol_ratio > 4 and (price_rising or price_falling):
+        signal_type = "VOLUME_SURGE"
+        signal_desc = f"{vol_ratio:.1f}x average volume · significant activity vs baseline"
+        bias = "BULLISH" if (
+            (opt_type == "CE" and price_rising) or
+            (opt_type == "PE" and price_falling)
+        ) else "BEARISH"
+    else:
+        return None
+    return {"ltp_chg_from_open": ltp_chg_from_open, "oi_chg_30min": oi_chg_30min, "day_high_pct": day_high_pct, "at_day_high": at_day_high,
+            "vol_ratio": vol_ratio, "vol_oi_ratio": vol_oi_ratio, "vol_chg_30m": vol_chg_30m, "otm_pct": otm_pct, "is_otm": is_otm,
+            "score": score, "signal_type": signal_type, "signal_desc": signal_desc, "bias": bias}
+
 
 def default_day() -> str:
     """The day to show when none is asked for: today once the market has opened, else the last trading day.
@@ -312,16 +421,6 @@ def get_uoa(date: str = None, strike_zone: str = "all"):
     open_map  = {f"{r['symbol']}_{r['tradingsymbol']}": r for r in open_data}
     min30_map = {f"{r['symbol']}_{r['tradingsymbol']}": r for r in min30_data}
 
-    avg_vol: dict = {}
-    for key in set(list(open_map.keys()) + list(min30_map.keys())):
-        vols = []
-        if key in open_map and open_map[key].get("volume"):
-            vols.append(open_map[key]["volume"])
-        if key in min30_map and min30_map[key].get("volume"):
-            vols.append(min30_map[key]["volume"])
-        if vols:
-            avg_vol[key] = sum(vols) / len(vols)
-
     uoa_signals = []
 
     for row in new_data:
@@ -341,112 +440,11 @@ def get_uoa(date: str = None, strike_zone: str = "all"):
         new_oi    = row["oi"] or 0
         new_ltp   = row["last_price"] or 0
         open_ltp  = open_row["last_price"] or 0
-        min30_oi  = min30_row["oi"] or 0
-        min30_vol = min30_row["volume"] or 0
-
-        if new_vol < 100000:
-            continue
-
-        ltp_chg_from_open = ((new_ltp - open_ltp) / open_ltp * 100) if open_ltp > 0 else 0
-        price_rising  = ltp_chg_from_open > 2.0
-        price_falling = ltp_chg_from_open < -2.0
-
-        oi_chg_30min = ((new_oi - min30_oi) / min30_oi * 100) if min30_oi > 0 else 0
-        oi_rising    = oi_chg_30min > 2.0
-        oi_falling   = oi_chg_30min < -2.0
-
         stock_day_high = day_high_map.get(sym, 0)
-        at_day_high = False
-        day_high_pct = None
-        if stock_day_high > 0 and cmp > 0:
-            day_high_pct = round((stock_day_high - cmp) / cmp * 100, 2)
-            at_day_high = day_high_pct <= 0.5 and opt_type == 'CE'
 
-        avg = avg_vol.get(key, new_vol)
-        vol_ratio    = new_vol / avg if avg > 0 else 1
-        vol_oi_ratio = new_vol / new_oi if new_oi > 0 else 0
-        vol_chg_30m  = ((new_vol - min30_vol) / min30_vol * 100) if min30_vol > 0 else 0
-
-        if cmp > 0:
-            dist_pct = ((strike - cmp) / cmp * 100)
-            is_otm   = (opt_type == 'CE' and strike > cmp) or (opt_type == 'PE' and strike < cmp)
-            otm_pct  = abs(dist_pct) if is_otm else 0
-        else:
-            otm_pct = 0
-            is_otm  = False
-
-        score = 0
-        if vol_ratio > 6:      score += 2
-        elif vol_ratio > 4:    score += 1
-        if vol_oi_ratio > 4:   score += 2
-        elif vol_oi_ratio > 2: score += 1
-        if otm_pct > 3 and new_vol > 200000: score += 1
-        if abs(oi_chg_30min) > 10 and vol_chg_30m > 20: score += 1
-        if at_day_high and oi_rising and opt_type == 'CE': score += 1
-        if opt_type == 'PE' and oi_rising and price_falling: score += 1
-
-        if score < 3:
-            continue
-
-        if oi_rising and price_rising:
-            if opt_type == 'CE':
-                signal_type = "LONG_BUILDUP"
-                signal_desc = "CE OI building last 30 mins · price rising from open · call accumulation observed"
-                bias = "BULLISH"
-            else:
-                signal_type = "SHORT_BUILDUP"
-                signal_desc = "PE OI building last 30 mins · price rising from open · put accumulation observed"
-                bias = "BEARISH"
-        elif oi_rising and price_falling:
-            if opt_type == 'CE':
-                signal_type = "CALL_WRITING"
-                signal_desc = "CE OI rising · price falling from open · call writer activity observed"
-                bias = "BEARISH"
-            else:
-                signal_type = "PUT_WRITING"
-                signal_desc = "PE OI rising · price falling from open · put writer activity observed"
-                bias = "BULLISH"
-        elif oi_falling and price_rising:
-            if opt_type == 'CE':
-                signal_type = "SHORT_COVERING"
-                signal_desc = "CE OI reducing · price rising from open · call short positions unwinding"
-                bias = "BULLISH"
-            else:
-                signal_type = "LONG_UNWINDING"
-                signal_desc = "PE OI reducing · price rising from open · put long positions exiting"
-                bias = "BULLISH"
-        elif oi_falling and price_falling:
-            if opt_type == 'CE':
-                signal_type = "LONG_UNWINDING"
-                signal_desc = "CE OI reducing · price falling from open · call long positions exiting"
-                bias = "BEARISH"
-            else:
-                signal_type = "SHORT_COVERING"
-                signal_desc = "PE OI reducing · price falling from open · put short positions unwinding"
-                bias = "BEARISH"
-        elif vol_oi_ratio > 2 and not oi_rising and not oi_falling:
-            if price_rising:
-                signal_type = "BUYER_DOMINATED"
-                signal_desc = "High volume · flat OI · price above open · buying interest observed"
-                bias = "BULLISH" if opt_type == "CE" else "BEARISH"
-            elif price_falling:
-                signal_type = "SELLER_DOMINATED"
-                signal_desc = "High volume · flat OI · price below open · selling pressure observed"
-                bias = "BEARISH" if opt_type == "CE" else "BULLISH"
-            else:
-                continue
-        elif otm_pct > 3 and new_vol > 200000:
-            signal_type = "FAR_OTM_ACTIVITY"
-            signal_desc = f"{otm_pct:.1f}% OTM · heavy volume · possible hedging or speculative interest"
-            bias = "BULLISH" if opt_type == "PE" else "BEARISH"
-        elif vol_ratio > 4 and (price_rising or price_falling):
-            signal_type = "VOLUME_SURGE"
-            signal_desc = f"{vol_ratio:.1f}x average volume · significant activity vs baseline"
-            bias = "BULLISH" if (
-                (opt_type == "CE" and price_rising) or
-                (opt_type == "PE" and price_falling)
-            ) else "BEARISH"
-        else:
+        c = classify_contract(opt_type, strike, cmp, stock_day_high, new_oi, new_vol, new_ltp, open_ltp,
+                              open_row.get("volume") or 0, min30_row["oi"] or 0, min30_row["volume"] or 0)
+        if not c:
             continue
 
         if post_market:
@@ -467,49 +465,34 @@ def get_uoa(date: str = None, strike_zone: str = "all"):
             "cmp":                float(cmp),
             "ltp":                float(new_ltp),
             "open_ltp":           float(open_ltp),
-            "ltp_chg_from_open":  round(ltp_chg_from_open, 2),
+            "ltp_chg_from_open":  round(c["ltp_chg_from_open"], 2),
             "volume":             new_vol,
             "oi":                 new_oi,
-            "oi_chg_30min":       round(oi_chg_30min, 2),
-            "vol_oi_ratio":       round(vol_oi_ratio, 2),
-            "vol_ratio":          round(vol_ratio, 2),
-            "vol_chg_30min":      round(vol_chg_30m, 2),
-            "otm_pct":            round(otm_pct, 2),
-            "is_otm":             is_otm,
-            "signal_type":        signal_type,
-            "signal_desc":        signal_desc,
-            "bias":               bias,
-            "confirmation":       confirmation_for_bias(sym, bias, cmp, tech_levels),
-            "score":              min(score, 5),
+            "oi_chg_30min":       round(c["oi_chg_30min"], 2),
+            "vol_oi_ratio":       round(c["vol_oi_ratio"], 2),
+            "vol_ratio":          round(c["vol_ratio"], 2),
+            "vol_chg_30min":      round(c["vol_chg_30m"], 2),
+            "otm_pct":            round(c["otm_pct"], 2),
+            "is_otm":             c["is_otm"],
+            "signal_type":        c["signal_type"],
+            "signal_desc":        c["signal_desc"],
+            "bias":               c["bias"],
+            "confirmation":       confirmation_for_bias(sym, c["bias"], cmp, tech_levels),
+            "score":              min(c["score"], 5),
             "time_tag":           time_tag,
             "is_index":           sym in ["NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "SENSEX"],
             "day_high":           float(stock_day_high) if stock_day_high else None,
-            "day_high_pct":       day_high_pct,
-            "at_day_high":        at_day_high,
+            "day_high_pct":       c["day_high_pct"],
+            "at_day_high":        c["at_day_high"],
             "strikes_away":       strikes_away(sym, strike, strike_index_map),
         })
 
     uoa_signals.sort(key=lambda x: (x["score"], abs(x["ltp_chg_from_open"])), reverse=True)
 
-    # Persistence tracking
-    # Lightweight exact-count query (replaces the removed full timestamps list)
-    count_res = supabase.from_("oi_snapshots")\
-        .select("timestamp", count="exact")\
-        .eq("symbol", "NIFTY")\
-        .gte("timestamp", f"{today}T00:00:00+00:00")\
-        .lt("timestamp",  f"{today}T23:59:59+00:00")\
-        .limit(1).execute()
-    total_snaps = count_res.count or 0
-    for sig in uoa_signals:
-        ts_key = sig["tradingsymbol"]
-        if ts_key not in _signal_history:
-            _signal_history[ts_key] = []
-        if ts_new not in _signal_history[ts_key]:
-            _signal_history[ts_key].append(ts_new)
-        count = len(_signal_history[ts_key])
-        sig["snapshot_count"] = count
-        sig["persistence_pct"] = round(count / total_snaps * 100) if total_snaps > 0 else 0
-        sig["first_seen"] = _signal_history[ts_key][0]
+    # Persistence: in how many of the day's updates the contract showed the same signal (Jan 2 2027: it used to divide by the number
+    # of NIFTY rows, so it was always 0%, and it forgot the day at every restart)
+    from services.uoa_history import add_persistence
+    total_snaps = add_persistence(supabase, today, ts_open, ts_new, uoa_signals)
 
     def to_ist(ts):
         try:
