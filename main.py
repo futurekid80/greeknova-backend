@@ -1301,7 +1301,13 @@ async def lifespan(app: FastAPI):
     try:
         from services.kite_auth import get_kite_client
         from utils.db import get_supabase
-        kite = get_kite_client()
+        # Jan 2 2027: a restart before the day's Zerodha login (weekend, early morning) used to leave MCX off until the next
+        # restart. Its jobs fetch the login themselves each time, so the scheduler can start without one.
+        try:
+            kite = get_kite_client()
+        except Exception as e:
+            kite = None
+            print(f"[MCX] no Zerodha login yet, scheduler starts anyway: {e}")
         supabase = get_supabase()
         if not os.environ.get("DISABLE_MCX"):
             start_mcx_scheduler(kite, supabase)
@@ -1310,8 +1316,7 @@ async def lifespan(app: FastAPI):
             print("⏭️ MCX scheduler disabled via DISABLE_MCX env var")
     
     except Exception as e:
-        print(f"⚠️ CommodityNova scheduler skipped — no Kite token: {e}")
-        print("⚠️ Will retry captures using Supabase token once available")
+        print(f"⚠️ CommodityNova scheduler not started: {e}")
     # ──────────────────────────────────────────────────────────────────────
 
     print("✅ GreekNova backend started")
