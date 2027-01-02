@@ -41,6 +41,16 @@ RECORD = {
     ("Bearish", "BB Compression Breakdown", "Hourly"): 1444, ("Bearish", "BB Compression Breakdown", "Daily"): 163,
     ("Bearish", "BB Compression Breakdown", "Weekly"): 126, ("Bearish", "BB Compression Breakdown", "Monthly"): 73,
 }
+WRITER_INDICES = {"NIFTY": 65, "BANKNIFTY": 30}      # lot size if Zerodha's list has not been read yet
+HEDGE_GAP = 0.02            # the bought option sits about 2% of the index beyond the sold one
+# Jan 2 2027: recorded option prices, 26 May 2026 - 1 Jan 2027, after costs, % of the index. weeks: at-the-money call and put sold on
+# the first day of each weekly expiry and held to it, alone and with a call and put about 2.5% away bought. day: sold at the open,
+# bought back at 3:15 pm.
+INDEX_RECORD = {
+    "NIFTY": {"from": "2026-05-26", "to": "2027-01-01", "day": {"n": 138, "won": 62, "avg": -0.03, "worst": -1.1},
+              "weeks": {"n": 31, "naked": {"avg": -0.08, "worst": -4.1}, "hedged": {"avg": -0.07, "worst": -1.6}, "helped": 4}},
+    "BANKNIFTY": {"from": "2026-05-26", "to": "2027-01-01", "day": {"n": 136, "won": 62, "avg": -0.03, "worst": -1.6}},
+}
 _CACHE: dict = {}
 
 
@@ -148,7 +158,7 @@ def _levels(is_call, spot, path, bars, signal):
     return {"since": since, "rows": out, "beyond": sum(1 for x in out if x["beyond"])} if out else None
 
 
-def _writer(is_call, spot, k, prem, F, T, iv, bars, rng, results):
+def _writer(is_call, spot, k, prem, F, T, iv, bars, rng, results, n):
     """The same option seen by someone who sold it: room to the strike, what standing still earns, what goes wrong.
     bars: completed daily bars, newest first (up to a year)."""
     sign = 1 if is_call else -1
@@ -175,7 +185,6 @@ def _writer(is_call, spot, k, prem, F, T, iv, bars, rng, results):
         w["worst_day_pct"] = sign * worst * 100
         if iv and worst > 0:
             w["worst_day_against"] = prem - val(F * (1 + sign * worst))
-        n = max(1, round(T * 365 * 5 / 7))
         if room > 0 and len(c) >= n + 60:
             need = room / spot
             hit = tot = 0
@@ -188,12 +197,43 @@ def _writer(is_call, spot, k, prem, F, T, iv, bars, rng, results):
     return w
 
 
+def _hedge(symbol, is_call, spot, k, prem, F, T, iv, chain, bars, rng, n):
+    """The sold index option alone, and with one further out bought against it. Everything in points per unit; `lot` units in a lot.
+    chain: {strike: price} of the same expiry and type."""
+    from services.fno_universe import LOT_SIZES
+    sign = 1 if is_call else -1
+    beyond = [x for x, p in chain.items() if p and sign * (x - k) >= 0.005 * spot and p < prem]
+    if not beyond or not iv:
+        return None
+    hk = min(beyond, key=lambda x: abs(sign * (x - k) - HEDGE_GAP * spot))
+    hp = chain[hk]
+    hiv = implied_vol_fwd(hp, F, hk, T, is_call) or iv
+    width = abs(hk - k)
+    short = lambda f, t: prem - _b76(f, k, t, iv, is_call)
+    both = lambda f, t: short(f, t) + _b76(f, hk, t, hiv, is_call) - hp
+    rows = [{"key": "still", "naked": short(F, T - 1 / 365), "hedged": both(F, T - 1 / 365)}]
+    if rng:
+        rows.append({"key": "normal_day", "points": rng, "naked": short(F + sign * rng, T), "hedged": both(F + sign * rng, T)})
+    c = [_f(x["close"]) for x in reversed(bars) if _f(x.get("close"))]
+    if len(c) >= n + 60:
+        move = max(sign * (c[i + n] / c[i] - 1) for i in range(len(c) - n))
+        i = max(range(len(c) - n), key=lambda i: sign * (c[i + n] / c[i] - 1))
+        d = [str(x["trade_date"])[:10] for x in reversed(bars) if _f(x.get("close"))]
+        if move > 0:
+            past = max(0.0, sign * (spot * (1 + sign * move) - k))
+            rows.append({"key": "worst_hold", "days": n, "pct": sign * move * 100, "from": d[i], "to": d[i + n],
+                         "naked": prem - past, "hedged": prem - hp - min(width, past)})
+    return {"strike": hk, "premium": hp, "net": prem - hp, "max_loss": width - (prem - hp),
+            "lot": LOT_SIZES.get(symbol) or WRITER_INDICES[symbol], "rows": rows}
+
+
 def build(symbol, opt_type="CE", strike=None, sb=None, view="buyer"):
     sb = sb or get_supabase()
     symbol = symbol.upper().strip()
     opt_type = "PE" if str(opt_type).upper() == "PE" else "CE"
-    if symbol in INDICES:
-        return {"error": "Stocks only for now."}
+    index = symbol in INDICES
+    if index and (view != "writer" or symbol not in WRITER_INDICES):
+        return {"error": "Nifty and Bank Nifty are in the option writer view only." if symbol in WRITER_INDICES else "Stocks, Nifty and Bank Nifty only for now."}
     now, hour, prev = _snapshot_times(sb)
     if not now:
         return {"error": "No market data yet."}
@@ -237,10 +277,10 @@ def build(symbol, opt_type="CE", strike=None, sb=None, view="buyer"):
         k = near[0]
     if strike is None and writer:
         # seller's view opens on the out-of-the-money strike holding the most open interest
-        otm = [x for x in priced if (x > spot if is_call else x < spot) and abs(x / spot - 1) < 0.15]
+        otm = [x for x in priced if (x > spot if is_call else x < spot) and abs(x / spot - 1) < (0.025 if index else 0.15)]
         if otm:
             k = max(otm, key=lambda x: cn[x].get("oi") or 0)
-            near = sorted(otm, key=lambda x: abs(x - spot))[:12]
+            near = sorted(otm, key=lambda x: abs(x - spot))[:12 if not index else None]
     row = cn[k]
     prem = _f(row["last_price"])
     T = _years_to(exp, now)
@@ -326,9 +366,16 @@ def build(symbol, opt_type="CE", strike=None, sb=None, view="buyer"):
     out["levels"] = _levels(up, spot, path, bars[:14], sig)
     out["view"] = "writer" if writer else "buyer"
     if writer:
+        from utils.market_calendar import is_trading_day
+        end = datetime.fromisoformat(exp).date()
+        left = max(1, sum(is_trading_day(day0 + timedelta(days=i)) for i in range(1, (end - day0).days + 1)))   # sessions to expiry
         res = (sb.from_("earnings_calendar").select("result_date").eq("symbol", symbol).gte("result_date", day0.isoformat())
                .lte("result_date", exp).order("result_date").limit(1).execute().data or [])
-        out["writer"] = _writer(is_call, spot, k, prem, F, T, iv, bars, out.get("normal_range"), res[0]["result_date"] if res else None)
+        out["writer"] = _writer(is_call, spot, k, prem, F, T, iv, bars, out.get("normal_range"), res[0]["result_date"] if res else None, left)
+        if index:
+            out["index"] = True
+            out["hedge"] = _hedge(symbol, is_call, spot, k, prem, F, T, iv, {x: _f(r.get("last_price")) for x, r in cn.items()}, bars, out.get("normal_range"), left)
+            out["past"] = INDEX_RECORD[symbol]
     for k0 in [q for q in _CACHE if q[0] != now]:
         _CACHE.pop(k0, None)
     _CACHE[key] = out
