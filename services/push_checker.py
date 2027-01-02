@@ -164,6 +164,8 @@ def _check_uoa_whales(supabase):
 
     json_data = uoa()
     ts = json_data.get("timestamp", "")
+    if str(ts)[:10] != datetime.now(timezone.utc).date().isoformat():
+        return  # before the day's first update the page shows the last trading day; never alert on that
 
     for sig in (json_data.get("signals") or []):
         if (sig.get("score") or 0) < 4:

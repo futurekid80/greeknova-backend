@@ -2547,7 +2547,8 @@ def admin_trigger_kite_login():
 def uoa(date: str = None, strike_zone: str = "all"):
     # Nov 3 2026: was uncached and took 8-30s per call (homepage timeout is 8s);
     # now served instantly from a stale-while-revalidate cache.
-    from api.uoa import get_uoa
+    from api.uoa import default_day, get_uoa
+    date = date or default_day()  # part of the cache key, so yesterday's list is never served once today's session starts
     return _swr_cached(f"uoa|{date}|{strike_zone}", lambda: get_uoa(date, strike_zone), ttl_market=60, ttl_closed=600)
 
 @app.get("/oi-added-today")
@@ -4171,8 +4172,7 @@ def stock_intel(symbol: str):
 
     # ── 5. UOA ────────────────────────────────────────────────────────────
     try:
-        from api.uoa import get_uoa
-        uoa_data = _swr_cached("uoa", get_uoa)
+        uoa_data = uoa()
         result["uoa"] = [s for s in (uoa_data.get("signals") or []) if s.get("symbol") == sym]
     except:
         result["uoa"] = []

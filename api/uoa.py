@@ -62,10 +62,22 @@ def is_post_market() -> bool:
     total = now_utc.hour * 60 + now_utc.minute
     return total > MARKET_CLOSE_UTC
 
+def default_day() -> str:
+    """The day to show when none is asked for: today once the market has opened, else the last trading day.
+    Jan 2 2027: weekends, holidays and mornings before 9:15 looked for that day's own updates, found none, and the list was empty."""
+    from utils.market_calendar import SPECIAL_SESSIONS, get_prev_trading_day, is_trading_day
+    now = datetime.now(timezone.utc) + timedelta(minutes=330)
+    special = SPECIAL_SESSIONS.get(now.date())
+    opens = special[0] if special else (9, 15) if is_trading_day(now.date()) else None
+    if opens and (now.hour, now.minute) >= opens:
+        return now.date().isoformat()
+    return get_prev_trading_day(now.date()).isoformat()
+
+
 def get_uoa(date: str = None, strike_zone: str = "all"):
     global _uoa_cache_by_date
 
-    today = date or datetime.now(timezone.utc).strftime('%Y-%m-%d')
+    today = date or default_day()
 
     # ── Cache check — skip expensive recompute if fresh ──────────────────────
     # NOTE (Oct 11 2026): the cache stores the FULL, unsliced signal list
