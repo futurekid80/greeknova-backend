@@ -118,3 +118,56 @@ def add_persistence(sb, day, ts_open, ts_new, sigs):
             s["persistence_pct"] = round(len(hit) / len(updates) * 100)
             s["first_seen"] = (hit[0] if hit else now).isoformat()
     return len(updates)
+
+
+_usual: dict = {}       # (day, update minute) -> {contract: average volume by this time on past days, or None}
+WEEKLY = {"NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "SENSEX"}   # volume grows with every day of an index expiry, so "usual" means little
+
+
+def _past_days(day):
+    """Up to 5 trading days before `day`, all in the same monthly series (older volume belongs to a far-month contract)."""
+    from utils.market_calendar import get_prev_trading_day
+    from utils.oi_math import is_real_expiry_day
+    d, out = datetime.fromisoformat(day).date(), []
+    for _ in range(5):
+        d = get_prev_trading_day(d)
+        if is_real_expiry_day(d):
+            break
+        out.append(d)
+    return out
+
+
+def add_usual_volume(sb, day, ts_new, sigs):
+    """Jan 2 2027: vol_x_usual = the contract's volume today against its own average by the same time on the past days of this series
+    (2 to 5 days). Stocks only, for information: it is not in the score (tested on 39 updates: it did not make the signals any better)."""
+    for s in sigs:
+        s["vol_x_usual"], s["usual_days"] = None, None
+    try:
+        days, now = _past_days(day), _dt(ts_new)
+        want = [s for s in sigs if s["symbol"] not in WEEKLY]
+        if len(days) < 2 or not want:
+            return
+        key = (day, now.strftime("%H:%M"))
+        known = _usual.setdefault(key, {})
+        names = sorted({(s["symbol"], s["tradingsymbol"]) for s in want if s["tradingsymbol"] not in known})
+        got: dict = {}
+        for d in days if names else []:
+            end = datetime.combine(d, now.time(), tzinfo=timezone.utc)
+            for i in range(0, len(names), 80):
+                part = names[i:i + 80]
+                rows = sb.from_("oi_snapshots").select("timestamp,tradingsymbol,volume").in_("symbol", sorted({a for a, _ in part}))\
+                    .in_("tradingsymbol", [b for _, b in part]).gt("timestamp", (end - timedelta(minutes=5)).isoformat())\
+                    .lte("timestamp", (end + timedelta(seconds=30)).isoformat()).order("timestamp").limit(1000).execute().data or []
+                for r in rows:
+                    got.setdefault(r["tradingsymbol"], {})[d] = r["volume"] or 0
+        for _, n in names:
+            v = list(got.get(n, {}).values())
+            known[n] = (sum(v) / len(v), len(v)) if len(v) >= 2 and sum(v) > 0 else None
+        for s in want:
+            u = known.get(s["tradingsymbol"])
+            if u:
+                s["vol_x_usual"], s["usual_days"] = round((s["volume"] or 0) / u[0], 1), u[1]
+        for k in sorted(_usual)[:-6]:
+            _usual.pop(k, None)
+    except Exception as e:
+        print(f"[UOA] usual volume could not be worked out: {e}")

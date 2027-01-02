@@ -491,8 +491,9 @@ def get_uoa(date: str = None, strike_zone: str = "all"):
 
     # Persistence: in how many of the day's updates the contract showed the same signal (Jan 2 2027: it used to divide by the number
     # of NIFTY rows, so it was always 0%, and it forgot the day at every restart)
-    from services.uoa_history import add_persistence
+    from services.uoa_history import add_persistence, add_usual_volume
     total_snaps = add_persistence(supabase, today, ts_open, ts_new, uoa_signals)
+    add_usual_volume(supabase, today, ts_new, uoa_signals)
 
     def to_ist(ts):
         try:
